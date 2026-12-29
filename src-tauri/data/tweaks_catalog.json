@@ -1,0 +1,1143 @@
+[
+  {
+    "id": "telemetry_diagtrack",
+    "name": "Limit diagnostic telemetry & DiagTrack service",
+    "category": "Privacy & Telemetry",
+    "description": "Lowers Windows diagnostic data collection to minimum allowed and disables the Connected User Experiences and Telemetry background service.",
+    "technical_summary": "HKLM\\SOFTWARE\\Policies\\Microsoft\\Windows\\DataCollection\\AllowTelemetry = 0; Service DiagTrack = Disabled",
+    "risk": "Moderate",
+    "reboot_required": true,
+    "os_support": "both",
+    "conditions": {},
+    "questionnaire_deps": [],
+    "presets": ["Balanced", "Gaming Performance"],
+    "actions": [
+      {
+        "kind": "registry",
+        "hive": "HKLM",
+        "path": "SOFTWARE\\Policies\\Microsoft\\Windows\\DataCollection",
+        "name": "AllowTelemetry",
+        "value_type": "REG_DWORD",
+        "value": "0"
+      },
+      {
+        "kind": "service",
+        "name": "DiagTrack",
+        "start_type": "Disabled"
+      }
+    ]
+  },
+  {
+    "id": "advertising_id_off",
+    "name": "Disable Windows Advertising ID",
+    "category": "Privacy & Telemetry",
+    "description": "Prevents apps from using your unique advertising ID for personalized ads across Windows.",
+    "technical_summary": "HKCU\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\AdvertisingInfo\\Enabled = 0",
+    "risk": "Safe",
+    "reboot_required": false,
+    "os_support": "both",
+    "conditions": {},
+    "questionnaire_deps": [],
+    "presets": ["Minimal Safe", "Balanced", "Gaming Performance"],
+    "actions": [
+      {
+        "kind": "registry",
+        "hive": "HKCU",
+        "path": "SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\AdvertisingInfo",
+        "name": "Enabled",
+        "value_type": "REG_DWORD",
+        "value": "0"
+      }
+    ]
+  },
+  {
+    "id": "activity_history_off",
+    "name": "Disable Activity History collection",
+    "category": "Privacy & Telemetry",
+    "description": "Stops Windows from recording and uploading app launches, files, and browsing history to Microsoft.",
+    "technical_summary": "HKLM\\SOFTWARE\\Policies\\Microsoft\\Windows\\System (EnableActivityFeed, PublishUserActivities, UploadUserActivities) = 0",
+    "risk": "Safe",
+    "reboot_required": false,
+    "os_support": "both",
+    "conditions": {},
+    "questionnaire_deps": [],
+    "presets": ["Minimal Safe", "Balanced", "Gaming Performance"],
+    "actions": [
+      {
+        "kind": "registry",
+        "hive": "HKLM",
+        "path": "SOFTWARE\\Policies\\Microsoft\\Windows\\System",
+        "name": "EnableActivityFeed",
+        "value_type": "REG_DWORD",
+        "value": "0"
+      },
+      {
+        "kind": "registry",
+        "hive": "HKLM",
+        "path": "SOFTWARE\\Policies\\Microsoft\\Windows\\System",
+        "name": "PublishUserActivities",
+        "value_type": "REG_DWORD",
+        "value": "0"
+      },
+      {
+        "kind": "registry",
+        "hive": "HKLM",
+        "path": "SOFTWARE\\Policies\\Microsoft\\Windows\\System",
+        "name": "UploadUserActivities",
+        "value_type": "REG_DWORD",
+        "value": "0"
+      }
+    ]
+  },
+  {
+    "id": "feedback_prompts_off",
+    "name": "Stop Windows feedback prompts",
+    "category": "Privacy & Telemetry",
+    "description": "Sets feedback request frequency to Never so Windows stops interrupting you with survey pop-ups.",
+    "technical_summary": "HKCU\\SOFTWARE\\Microsoft\\Siuf\\Rules\\NumberOfSIUFInPeriod = 0",
+    "risk": "Safe",
+    "reboot_required": false,
+    "os_support": "both",
+    "conditions": {},
+    "questionnaire_deps": [],
+    "presets": ["Minimal Safe", "Balanced", "Gaming Performance"],
+    "actions": [
+      {
+        "kind": "registry",
+        "hive": "HKCU",
+        "path": "SOFTWARE\\Microsoft\\Siuf\\Rules",
+        "name": "NumberOfSIUFInPeriod",
+        "value_type": "REG_DWORD",
+        "value": "0"
+      }
+    ]
+  },
+  {
+    "id": "tailored_experiences_off",
+    "name": "Disable Tailored Experiences",
+    "category": "Privacy & Telemetry",
+    "description": "Prevents Windows from using diagnostic data to show personalized tips, ads, and recommendations.",
+    "technical_summary": "HKCU\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Privacy\\TailoredExperiencesWithDiagnosticDataEnabled = 0",
+    "risk": "Safe",
+    "reboot_required": false,
+    "os_support": "both",
+    "conditions": {},
+    "questionnaire_deps": [],
+    "presets": ["Minimal Safe", "Balanced", "Gaming Performance"],
+    "actions": [
+      {
+        "kind": "registry",
+        "hive": "HKCU",
+        "path": "SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Privacy",
+        "name": "TailoredExperiencesWithDiagnosticDataEnabled",
+        "value_type": "REG_DWORD",
+        "value": "0"
+      }
+    ]
+  },
+  {
+    "id": "suggested_apps_off",
+    "name": "Disable Start & Settings suggestions",
+    "category": "Privacy & Telemetry",
+    "description": "Turns off promoted apps, tips, and onboarding suggestions inside the Start menu and Settings app.",
+    "technical_summary": "HKCU\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\ContentDeliveryManager (SystemPaneSuggestionsEnabled, SubscribedContent-338388/338389/338393/353694/353696) = 0",
+    "risk": "Safe",
+    "reboot_required": false,
+    "os_support": "both",
+    "conditions": {},
+    "questionnaire_deps": [],
+    "presets": ["Minimal Safe", "Balanced", "Gaming Performance"],
+    "actions": [
+      {
+        "kind": "registry",
+        "hive": "HKCU",
+        "path": "SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\ContentDeliveryManager",
+        "name": "SystemPaneSuggestionsEnabled",
+        "value_type": "REG_DWORD",
+        "value": "0"
+      },
+      {
+        "kind": "registry",
+        "hive": "HKCU",
+        "path": "SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\ContentDeliveryManager",
+        "name": "SubscribedContent-338388Enabled",
+        "value_type": "REG_DWORD",
+        "value": "0"
+      },
+      {
+        "kind": "registry",
+        "hive": "HKCU",
+        "path": "SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\ContentDeliveryManager",
+        "name": "SubscribedContent-338389Enabled",
+        "value_type": "REG_DWORD",
+        "value": "0"
+      },
+      {
+        "kind": "registry",
+        "hive": "HKCU",
+        "path": "SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\ContentDeliveryManager",
+        "name": "SubscribedContent-338393Enabled",
+        "value_type": "REG_DWORD",
+        "value": "0"
+      },
+      {
+        "kind": "registry",
+        "hive": "HKCU",
+        "path": "SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\ContentDeliveryManager",
+        "name": "SubscribedContent-353694Enabled",
+        "value_type": "REG_DWORD",
+        "value": "0"
+      },
+      {
+        "kind": "registry",
+        "hive": "HKCU",
+        "path": "SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\ContentDeliveryManager",
+        "name": "SubscribedContent-353696Enabled",
+        "value_type": "REG_DWORD",
+        "value": "0"
+      }
+    ]
+  },
+  {
+    "id": "win11_copilot_off",
+    "name": "Disable Windows Copilot policy",
+    "category": "Privacy & Telemetry",
+    "description": "Turns off Windows Copilot integration and background sidebar loading via user policy.",
+    "technical_summary": "HKCU\\Software\\Policies\\Microsoft\\Windows\\WindowsCopilot\\TurnOffWindowsCopilot = 1",
+    "risk": "Safe",
+    "reboot_required": false,
+    "os_support": "win11",
+    "conditions": {},
+    "questionnaire_deps": [],
+    "presets": ["Minimal Safe", "Balanced", "Gaming Performance"],
+    "actions": [
+      {
+        "kind": "registry",
+        "hive": "HKCU",
+        "path": "Software\\Policies\\Microsoft\\Windows\\WindowsCopilot",
+        "name": "TurnOffWindowsCopilot",
+        "value_type": "REG_DWORD",
+        "value": "1"
+      }
+    ]
+  },
+  {
+    "id": "win11_recall_off",
+    "name": "Disable Windows Recall AI snapshots",
+    "category": "Privacy & Telemetry",
+    "description": "Sets the official policy opt-out preventing Windows Recall / AI data analysis from capturing periodic screen snapshots.",
+    "technical_summary": "HKLM & HKCU\\Software\\Policies\\Microsoft\\Windows\\WindowsAI\\DisableAIDataAnalysis = 1",
+    "risk": "Safe",
+    "reboot_required": false,
+    "os_support": "win11",
+    "conditions": {},
+    "questionnaire_deps": [],
+    "presets": ["Minimal Safe", "Balanced", "Gaming Performance"],
+    "actions": [
+      {
+        "kind": "registry",
+        "hive": "HKLM",
+        "path": "Software\\Policies\\Microsoft\\Windows\\WindowsAI",
+        "name": "DisableAIDataAnalysis",
+        "value_type": "REG_DWORD",
+        "value": "1"
+      },
+      {
+        "kind": "registry",
+        "hive": "HKCU",
+        "path": "Software\\Policies\\Microsoft\\Windows\\WindowsAI",
+        "name": "DisableAIDataAnalysis",
+        "value_type": "REG_DWORD",
+        "value": "1"
+      }
+    ]
+  },
+  {
+    "id": "location_access_off",
+    "name": "Disable system-wide app location access",
+    "category": "Privacy & Telemetry",
+    "description": "Blocks apps from accessing approximate device location. Turn off if you rely on automatic weather, maps, or time-zone updates.",
+    "technical_summary": "HKLM\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\CapabilityAccessManager\\ConsentStore\\location\\Value = Deny",
+    "risk": "Moderate",
+    "reboot_required": false,
+    "os_support": "both",
+    "conditions": {},
+    "questionnaire_deps": [],
+    "presets": [],
+    "actions": [
+      {
+        "kind": "registry",
+        "hive": "HKLM",
+        "path": "SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\CapabilityAccessManager\\ConsentStore\\location",
+        "name": "Value",
+        "value_type": "REG_SZ",
+        "value": "Deny"
+      }
+    ]
+  },
+  {
+    "id": "svc_fax_disable",
+    "name": "Disable Fax service",
+    "category": "Services & Background",
+    "description": "Disables the legacy Windows Fax service used only for sending or receiving faxes via modem.",
+    "technical_summary": "Service Fax = Disabled",
+    "risk": "Safe",
+    "reboot_required": false,
+    "os_support": "both",
+    "conditions": {},
+    "questionnaire_deps": [],
+    "presets": ["Minimal Safe", "Balanced", "Gaming Performance"],
+    "actions": [
+      {
+        "kind": "service",
+        "name": "Fax",
+        "start_type": "Disabled"
+      }
+    ]
+  },
+  {
+    "id": "svc_remote_registry_disable",
+    "name": "Disable Remote Registry service",
+    "category": "Services & Background",
+    "description": "Prevents remote computers on a network from editing your Windows registry. Safe security improvement for home PCs.",
+    "technical_summary": "Service RemoteRegistry = Disabled",
+    "risk": "Safe",
+    "reboot_required": false,
+    "os_support": "both",
+    "conditions": {},
+    "questionnaire_deps": [],
+    "presets": ["Minimal Safe", "Balanced", "Gaming Performance"],
+    "actions": [
+      {
+        "kind": "service",
+        "name": "RemoteRegistry",
+        "start_type": "Disabled"
+      }
+    ]
+  },
+  {
+    "id": "svc_retail_demo_disable",
+    "name": "Disable Retail Demo service",
+    "category": "Services & Background",
+    "description": "Disables the store-display demo mode service that has no purpose on personal PCs.",
+    "technical_summary": "Service RetailDemo = Disabled",
+    "risk": "Safe",
+    "reboot_required": false,
+    "os_support": "both",
+    "conditions": {},
+    "questionnaire_deps": [],
+    "presets": ["Minimal Safe", "Balanced", "Gaming Performance"],
+    "actions": [
+      {
+        "kind": "service",
+        "name": "RetailDemo",
+        "start_type": "Disabled"
+      }
+    ]
+  },
+  {
+    "id": "svc_maps_broker_disable",
+    "name": "Disable Downloaded Maps Manager",
+    "category": "Services & Background",
+    "description": "Stops background checks for offline Microsoft Maps downloads.",
+    "technical_summary": "Service MapsBroker = Disabled",
+    "risk": "Safe",
+    "reboot_required": false,
+    "os_support": "both",
+    "conditions": {},
+    "questionnaire_deps": [],
+    "presets": ["Balanced", "Gaming Performance"],
+    "actions": [
+      {
+        "kind": "service",
+        "name": "MapsBroker",
+        "start_type": "Disabled"
+      }
+    ]
+  },
+  {
+    "id": "svc_error_reporting_disable",
+    "name": "Disable Windows Error Reporting",
+    "category": "Services & Background",
+    "description": "Prevents automatic crash dump uploads and switches the error reporting service to Manual.",
+    "technical_summary": "HKLM\\SOFTWARE\\Policies\\Microsoft\\Windows\\Windows Error Reporting\\Disabled = 1; Service WerSvc = Manual",
+    "risk": "Safe",
+    "reboot_required": false,
+    "os_support": "both",
+    "conditions": {},
+    "questionnaire_deps": [],
+    "presets": ["Balanced", "Gaming Performance"],
+    "actions": [
+      {
+        "kind": "registry",
+        "hive": "HKLM",
+        "path": "SOFTWARE\\Policies\\Microsoft\\Windows\\Windows Error Reporting",
+        "name": "Disabled",
+        "value_type": "REG_DWORD",
+        "value": "1"
+      },
+      {
+        "kind": "service",
+        "name": "WerSvc",
+        "start_type": "Manual"
+      }
+    ]
+  },
+  {
+    "id": "svc_print_spooler_disable",
+    "name": "Disable Print Spooler",
+    "category": "Services & Background",
+    "description": "Turns off the print queue service if you never print documents or use Microsoft Print to PDF.",
+    "technical_summary": "Service Spooler = Disabled",
+    "risk": "Moderate",
+    "reboot_required": false,
+    "os_support": "both",
+    "conditions": {},
+    "questionnaire_deps": ["uses_printer"],
+    "presets": ["Gaming Performance"],
+    "actions": [
+      {
+        "kind": "service",
+        "name": "Spooler",
+        "start_type": "Disabled"
+      }
+    ]
+  },
+  {
+    "id": "svc_xbox_disable",
+    "name": "Disable Xbox Live & Game Pass services",
+    "category": "Services & Background",
+    "description": "Disables Xbox background authentication, save sync, and networking services when you do not use Game Pass or Xbox apps.",
+    "technical_summary": "Services XblAuthManager, XblGameSave, XboxNetApiSvc, XboxGipSvc = Disabled",
+    "risk": "Moderate",
+    "reboot_required": false,
+    "os_support": "both",
+    "conditions": {},
+    "questionnaire_deps": ["uses_xbox"],
+    "presets": ["Balanced", "Gaming Performance"],
+    "actions": [
+      {
+        "kind": "service",
+        "name": "XblAuthManager",
+        "start_type": "Disabled"
+      },
+      {
+        "kind": "service",
+        "name": "XblGameSave",
+        "start_type": "Disabled"
+      },
+      {
+        "kind": "service",
+        "name": "XboxNetApiSvc",
+        "start_type": "Disabled"
+      },
+      {
+        "kind": "service",
+        "name": "XboxGipSvc",
+        "start_type": "Disabled"
+      }
+    ]
+  },
+  {
+    "id": "svc_bluetooth_manual",
+    "name": "Set Bluetooth support service to Manual",
+    "category": "Services & Background",
+    "description": "Prevents the Bluetooth service from auto-starting if you never pair wireless headsets, mice, or controllers.",
+    "technical_summary": "Service bthserv = Manual",
+    "risk": "Moderate",
+    "reboot_required": false,
+    "os_support": "both",
+    "conditions": {},
+    "questionnaire_deps": ["uses_bluetooth"],
+    "presets": ["Gaming Performance"],
+    "actions": [
+      {
+        "kind": "service",
+        "name": "bthserv",
+        "start_type": "Manual"
+      }
+    ]
+  },
+  {
+    "id": "svc_phone_link_off",
+    "name": "Disable Phone Link background sync",
+    "category": "Services & Background",
+    "description": "Stops Windows mobile cross-device sync and switches Phone Service to Manual startup.",
+    "technical_summary": "HKCU\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Mobility\\OptedIn = 0; Service PhoneSvc = Manual",
+    "risk": "Safe",
+    "reboot_required": false,
+    "os_support": "both",
+    "conditions": {},
+    "questionnaire_deps": ["uses_phone_link"],
+    "presets": ["Balanced", "Gaming Performance"],
+    "actions": [
+      {
+        "kind": "registry",
+        "hive": "HKCU",
+        "path": "SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Mobility",
+        "name": "OptedIn",
+        "value_type": "REG_DWORD",
+        "value": "0"
+      },
+      {
+        "kind": "service",
+        "name": "PhoneSvc",
+        "start_type": "Manual"
+      }
+    ]
+  },
+  {
+    "id": "svc_sysmain_ssd",
+    "name": "Disable SysMain (Superfetch) on SSD",
+    "category": "Services & Background",
+    "description": "Optional on SSDs with 16 GB+ RAM where app loading is already fast. Helps reduce background disk writes and memory pre-caching, though frequently opened apps may launch slightly slower.",
+    "technical_summary": "Service SysMain = Disabled",
+    "risk": "Moderate",
+    "reboot_required": true,
+    "os_support": "both",
+    "conditions": {
+      "storage_media": ["SSD"]
+    },
+    "questionnaire_deps": [],
+    "presets": ["Gaming Performance"],
+    "actions": [
+      {
+        "kind": "service",
+        "name": "SysMain",
+        "start_type": "Disabled"
+      }
+    ]
+  },
+  {
+    "id": "bing_start_search_off",
+    "name": "Disable web/Bing search in Start menu",
+    "category": "UI & Responsiveness",
+    "description": "Keeps Start menu search local and instant by blocking online Bing suggestions as you type.",
+    "technical_summary": "HKCU\\Software\\Policies\\Microsoft\\Windows\\Explorer\\DisableSearchBoxSuggestions = 1",
+    "risk": "Safe",
+    "reboot_required": false,
+    "os_support": "both",
+    "conditions": {},
+    "questionnaire_deps": [],
+    "presets": ["Minimal Safe", "Balanced", "Gaming Performance"],
+    "actions": [
+      {
+        "kind": "registry",
+        "hive": "HKCU",
+        "path": "Software\\Policies\\Microsoft\\Windows\\Explorer",
+        "name": "DisableSearchBoxSuggestions",
+        "value_type": "REG_DWORD",
+        "value": "1"
+      }
+    ]
+  },
+  {
+    "id": "lockscreen_tips_off",
+    "name": "Disable lock-screen tips & fun facts",
+    "category": "UI & Responsiveness",
+    "description": "Removes trivia, promotional tips, and overlay links from the Windows lock screen.",
+    "technical_summary": "HKCU\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\ContentDeliveryManager (SubscribedContent-338387Enabled, RotatingLockScreenOverlayEnabled) = 0",
+    "risk": "Safe",
+    "reboot_required": false,
+    "os_support": "both",
+    "conditions": {},
+    "questionnaire_deps": [],
+    "presets": ["Minimal Safe", "Balanced", "Gaming Performance"],
+    "actions": [
+      {
+        "kind": "registry",
+        "hive": "HKCU",
+        "path": "SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\ContentDeliveryManager",
+        "name": "SubscribedContent-338387Enabled",
+        "value_type": "REG_DWORD",
+        "value": "0"
+      },
+      {
+        "kind": "registry",
+        "hive": "HKCU",
+        "path": "SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\ContentDeliveryManager",
+        "name": "RotatingLockScreenOverlayEnabled",
+        "value_type": "REG_DWORD",
+        "value": "0"
+      }
+    ]
+  },
+  {
+    "id": "menu_show_delay_fast",
+    "name": "Speed up desktop submenu delay",
+    "category": "UI & Responsiveness",
+    "description": "Lowers classic menu hover delay from 400 ms to 100 ms so submenus feel noticeably snappier without accidental flicker.",
+    "technical_summary": "HKCU\\Control Panel\\Desktop\\MenuShowDelay = 100 (REG_SZ)",
+    "risk": "Safe",
+    "reboot_required": false,
+    "os_support": "both",
+    "conditions": {},
+    "questionnaire_deps": [],
+    "presets": ["Balanced", "Gaming Performance"],
+    "actions": [
+      {
+        "kind": "registry",
+        "hive": "HKCU",
+        "path": "Control Panel\\Desktop",
+        "name": "MenuShowDelay",
+        "value_type": "REG_SZ",
+        "value": "100",
+        "compare": "lte"
+      }
+    ]
+  },
+  {
+    "id": "win11_widgets_off",
+    "name": "Hide Windows 11 Widgets button",
+    "category": "UI & Responsiveness",
+    "description": "Removes the Widgets taskbar icon and prevents its web feed from sitting idle in the background.",
+    "technical_summary": "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\Advanced\\TaskbarDa = 0",
+    "risk": "Safe",
+    "reboot_required": false,
+    "os_support": "win11",
+    "conditions": {},
+    "questionnaire_deps": [],
+    "presets": ["Minimal Safe", "Balanced", "Gaming Performance"],
+    "actions": [
+      {
+        "kind": "registry",
+        "hive": "HKCU",
+        "path": "Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\Advanced",
+        "name": "TaskbarDa",
+        "value_type": "REG_DWORD",
+        "value": "0"
+      }
+    ]
+  },
+  {
+    "id": "win11_chat_off",
+    "name": "Hide Windows 11 Chat / Teams icon",
+    "category": "UI & Responsiveness",
+    "description": "Removes the consumer Chat button from the Windows 11 taskbar.",
+    "technical_summary": "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\Advanced\\TaskbarMn = 0",
+    "risk": "Safe",
+    "reboot_required": false,
+    "os_support": "win11",
+    "conditions": {},
+    "questionnaire_deps": [],
+    "presets": ["Minimal Safe", "Balanced", "Gaming Performance"],
+    "actions": [
+      {
+        "kind": "registry",
+        "hive": "HKCU",
+        "path": "Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\Advanced",
+        "name": "TaskbarMn",
+        "value_type": "REG_DWORD",
+        "value": "0"
+      }
+    ]
+  },
+  {
+    "id": "win11_classic_context_menu",
+    "name": "Restore classic right-click context menu",
+    "category": "UI & Responsiveness",
+    "description": "Brings back the full Windows 10-style context menu directly on right-click without clicking 'Show more options'.",
+    "technical_summary": "HKCU\\Software\\Classes\\CLSID\\{86ca1aa0-34aa-4e8b-a509-50c905bae2a2}\\InprocServer32 (Default) = \"\"",
+    "risk": "Safe",
+    "reboot_required": false,
+    "os_support": "win11",
+    "conditions": {},
+    "questionnaire_deps": [],
+    "presets": [],
+    "actions": [
+      {
+        "kind": "registry",
+        "hive": "HKCU",
+        "path": "Software\\Classes\\CLSID\\{86ca1aa0-34aa-4e8b-a509-50c905bae2a2}\\InprocServer32",
+        "name": "",
+        "value_type": "REG_SZ",
+        "value": ""
+      }
+    ]
+  },
+  {
+    "id": "trim_window_animations",
+    "name": "Reduce window & taskbar animations",
+    "category": "UI & Responsiveness",
+    "description": "Disables minimize/maximize window animations and taskbar slide effects for snappier response, especially on 8 GB RAM or integrated GPUs.",
+    "technical_summary": "HKCU\\Control Panel\\Desktop\\WindowMetrics\\MinAnimate = 0; Explorer\\Advanced\\TaskbarAnimations = 0",
+    "risk": "Moderate",
+    "reboot_required": false,
+    "os_support": "both",
+    "conditions": {
+      "ram_tiers": ["<=8GB"]
+    },
+    "questionnaire_deps": [],
+    "presets": ["Gaming Performance"],
+    "actions": [
+      {
+        "kind": "registry",
+        "hive": "HKCU",
+        "path": "Control Panel\\Desktop\\WindowMetrics",
+        "name": "MinAnimate",
+        "value_type": "REG_SZ",
+        "value": "0"
+      },
+      {
+        "kind": "registry",
+        "hive": "HKCU",
+        "path": "Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\Advanced",
+        "name": "TaskbarAnimations",
+        "value_type": "REG_DWORD",
+        "value": "0"
+      }
+    ]
+  },
+  {
+    "id": "transparency_effects_off",
+    "name": "Disable Windows transparency effects",
+    "category": "UI & Responsiveness",
+    "description": "Turns off Mica/Acrylic blur effects system-wide to slightly reduce GPU compositor workload on older laptops or low-RAM systems.",
+    "technical_summary": "HKCU\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize\\EnableTransparency = 0",
+    "risk": "Safe",
+    "reboot_required": false,
+    "os_support": "both",
+    "conditions": {
+      "ram_tiers": ["<=8GB"]
+    },
+    "questionnaire_deps": [],
+    "presets": [],
+    "actions": [
+      {
+        "kind": "registry",
+        "hive": "HKCU",
+        "path": "SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize",
+        "name": "EnableTransparency",
+        "value_type": "REG_DWORD",
+        "value": "0"
+      }
+    ]
+  },
+  {
+    "id": "show_file_extensions",
+    "name": "Show file extensions in File Explorer",
+    "category": "UI & Responsiveness",
+    "description": "Displays .exe, .zip, and document extensions so disguised files are easier to spot.",
+    "technical_summary": "HKCU\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Explorer\\Advanced\\HideFileExt = 0",
+    "risk": "Safe",
+    "reboot_required": false,
+    "os_support": "both",
+    "conditions": {},
+    "questionnaire_deps": [],
+    "presets": ["Minimal Safe", "Balanced", "Gaming Performance"],
+    "actions": [
+      {
+        "kind": "registry",
+        "hive": "HKCU",
+        "path": "SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Explorer\\Advanced",
+        "name": "HideFileExt",
+        "value_type": "REG_DWORD",
+        "value": "0"
+      }
+    ]
+  },
+  {
+    "id": "sticky_keys_prompt_off",
+    "name": "Disable Sticky Keys shortcut pop-up",
+    "category": "UI & Responsiveness",
+    "description": "Stops pressing Shift five times rapidly from interrupting games or typing with the Sticky Keys dialog.",
+    "technical_summary": "HKCU\\Control Panel\\Accessibility\\StickyKeys\\Flags = 506 (REG_SZ)",
+    "risk": "Safe",
+    "reboot_required": false,
+    "os_support": "both",
+    "conditions": {},
+    "questionnaire_deps": [],
+    "presets": ["Balanced", "Gaming Performance"],
+    "actions": [
+      {
+        "kind": "registry",
+        "hive": "HKCU",
+        "path": "Control Panel\\Accessibility\\StickyKeys",
+        "name": "Flags",
+        "value_type": "REG_SZ",
+        "value": "506",
+        "compare": "bit_clear",
+        "bit_mask": 4
+      }
+    ]
+  },
+  {
+    "id": "game_mode_enable",
+    "name": "Enable Windows Game Mode",
+    "category": "Gaming & Graphics",
+    "description": "Prioritizes active games by pausing driver installs and Windows Update restarts while playing.",
+    "technical_summary": "HKCU\\Software\\Microsoft\\GameBar (AutoGameModeEnabled, AllowAutoGameMode) = 1",
+    "risk": "Safe",
+    "reboot_required": false,
+    "os_support": "both",
+    "conditions": {},
+    "questionnaire_deps": [],
+    "presets": ["Balanced", "Gaming Performance"],
+    "actions": [
+      {
+        "kind": "registry",
+        "hive": "HKCU",
+        "path": "Software\\Microsoft\\GameBar",
+        "name": "AutoGameModeEnabled",
+        "value_type": "REG_DWORD",
+        "value": "1"
+      },
+      {
+        "kind": "registry",
+        "hive": "HKCU",
+        "path": "Software\\Microsoft\\GameBar",
+        "name": "AllowAutoGameMode",
+        "value_type": "REG_DWORD",
+        "value": "1"
+      }
+    ]
+  },
+  {
+    "id": "game_dvr_off",
+    "name": "Disable background Game Bar DVR capture",
+    "category": "Gaming & Graphics",
+    "description": "Turns off passive background gameplay recording to free GPU encoder and memory overhead. Xbox/Game Pass games keep working normally.",
+    "technical_summary": "HKCU\\System\\GameConfigStore\\GameDVR_Enabled = 0; GameDVR\\AppCaptureEnabled = 0",
+    "risk": "Safe",
+    "reboot_required": false,
+    "os_support": "both",
+    "conditions": {},
+    "questionnaire_deps": [],
+    "presets": ["Balanced", "Gaming Performance"],
+    "actions": [
+      {
+        "kind": "registry",
+        "hive": "HKCU",
+        "path": "System\\GameConfigStore",
+        "name": "GameDVR_Enabled",
+        "value_type": "REG_DWORD",
+        "value": "0"
+      },
+      {
+        "kind": "registry",
+        "hive": "HKCU",
+        "path": "SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\GameDVR",
+        "name": "AppCaptureEnabled",
+        "value_type": "REG_DWORD",
+        "value": "0"
+      }
+    ]
+  },
+  {
+    "id": "hags_enable",
+    "name": "Enable Hardware-Accelerated GPU Scheduling",
+    "category": "Gaming & Graphics",
+    "description": "Offloads GPU memory scheduling from CPU to your dedicated GPU. Required for DLSS Frame Generation on RTX 40-series cards; test if any older game stutters.",
+    "technical_summary": "HKLM\\SYSTEM\\CurrentControlSet\\Control\\GraphicsDrivers\\HwSchMode = 2",
+    "risk": "Moderate",
+    "reboot_required": true,
+    "os_support": "both",
+    "conditions": {
+      "requires_dgpu": true
+    },
+    "questionnaire_deps": [],
+    "presets": ["Gaming Performance"],
+    "actions": [
+      {
+        "kind": "registry",
+        "hive": "HKLM",
+        "path": "SYSTEM\\CurrentControlSet\\Control\\GraphicsDrivers",
+        "name": "HwSchMode",
+        "value_type": "REG_DWORD",
+        "value": "2"
+      }
+    ]
+  },
+  {
+    "id": "mmcss_games_priority",
+    "name": "Prioritize MMCSS gaming task scheduling",
+    "category": "Gaming & Graphics",
+    "description": "Raises GPU and thread scheduling priority for Windows Multimedia Class Scheduler game profiles. Subjective impact — safe and fully reversible.",
+    "technical_summary": "HKLM\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\Multimedia\\SystemProfile\\Tasks\\Games (GPU Priority=8, Priority=6, Scheduling Category=High, SFIO Priority=High)",
+    "risk": "Moderate",
+    "reboot_required": false,
+    "os_support": "both",
+    "conditions": {
+      "requires_dgpu": true
+    },
+    "questionnaire_deps": [],
+    "presets": ["Gaming Performance"],
+    "actions": [
+      {
+        "kind": "registry",
+        "hive": "HKLM",
+        "path": "SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\Multimedia\\SystemProfile\\Tasks\\Games",
+        "name": "GPU Priority",
+        "value_type": "REG_DWORD",
+        "value": "8"
+      },
+      {
+        "kind": "registry",
+        "hive": "HKLM",
+        "path": "SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\Multimedia\\SystemProfile\\Tasks\\Games",
+        "name": "Priority",
+        "value_type": "REG_DWORD",
+        "value": "6"
+      },
+      {
+        "kind": "registry",
+        "hive": "HKLM",
+        "path": "SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\Multimedia\\SystemProfile\\Tasks\\Games",
+        "name": "Scheduling Category",
+        "value_type": "REG_SZ",
+        "value": "High"
+      },
+      {
+        "kind": "registry",
+        "hive": "HKLM",
+        "path": "SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\Multimedia\\SystemProfile\\Tasks\\Games",
+        "name": "SFIO Priority",
+        "value_type": "REG_SZ",
+        "value": "High"
+      }
+    ]
+  },
+  {
+    "id": "mmcss_system_responsiveness",
+    "name": "Lower MMCSS background CPU reserve (20% -> 10%)",
+    "category": "Gaming & Graphics",
+    "description": "Reserves 10% CPU time for low-priority background tasks instead of the default 20%, keeping foreground workloads favored without starving audio or background apps.",
+    "technical_summary": "HKLM\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\Multimedia\\SystemProfile\\SystemResponsiveness = 10",
+    "risk": "Moderate",
+    "reboot_required": false,
+    "os_support": "both",
+    "conditions": {},
+    "questionnaire_deps": [],
+    "presets": ["Gaming Performance"],
+    "actions": [
+      {
+        "kind": "registry",
+        "hive": "HKLM",
+        "path": "SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\Multimedia\\SystemProfile",
+        "name": "SystemResponsiveness",
+        "value_type": "REG_DWORD",
+        "value": "10",
+        "compare": "lte"
+      }
+    ]
+  },
+  {
+    "id": "disable_fse_optimizations",
+    "name": "Disable fullscreen optimizations globally",
+    "category": "Gaming & Graphics",
+    "description": "Forces legacy exclusive fullscreen preference where games support it. Strictly optional — modern DX12/flip-model games often run better with defaults.",
+    "technical_summary": "HKCU\\System\\GameConfigStore (GameDVR_FSEBehaviorMode=2, GameDVR_HonorUserFSEBehaviorMode=1)",
+    "risk": "Advanced",
+    "reboot_required": false,
+    "os_support": "both",
+    "conditions": {
+      "requires_dgpu": true
+    },
+    "questionnaire_deps": [],
+    "presets": [],
+    "actions": [
+      {
+        "kind": "registry",
+        "hive": "HKCU",
+        "path": "System\\GameConfigStore",
+        "name": "GameDVR_FSEBehaviorMode",
+        "value_type": "REG_DWORD",
+        "value": "2"
+      },
+      {
+        "kind": "registry",
+        "hive": "HKCU",
+        "path": "System\\GameConfigStore",
+        "name": "GameDVR_HonorUserFSEBehaviorMode",
+        "value_type": "REG_DWORD",
+        "value": "1"
+      }
+    ]
+  },
+  {
+    "id": "delivery_optimization_off",
+    "name": "Disable P2P Delivery Optimization uploads",
+    "category": "Memory & Storage",
+    "description": "Stops your PC from uploading cached Windows Update pieces to other PCs on the internet or local network.",
+    "technical_summary": "HKLM\\SOFTWARE\\Policies\\Microsoft\\Windows\\DeliveryOptimization\\DODownloadMode = 0",
+    "risk": "Safe",
+    "reboot_required": false,
+    "os_support": "both",
+    "conditions": {},
+    "questionnaire_deps": [],
+    "presets": ["Minimal Safe", "Balanced", "Gaming Performance"],
+    "actions": [
+      {
+        "kind": "registry",
+        "hive": "HKLM",
+        "path": "SOFTWARE\\Policies\\Microsoft\\Windows\\DeliveryOptimization",
+        "name": "DODownloadMode",
+        "value_type": "REG_DWORD",
+        "value": "0"
+      }
+    ]
+  },
+  {
+    "id": "svchost_split_threshold",
+    "name": "Match SvcHost split threshold to installed RAM",
+    "category": "Memory & Storage",
+    "description": "Sets Windows' service grouping threshold dynamically to your detected RAM in KB so services do not spawn excessive separate svchost.exe processes.",
+    "technical_summary": "HKLM\\SYSTEM\\CurrentControlSet\\Control\\SvcHostSplitThresholdInKB = {{RAM_KB}} (computed dynamically from host RAM)",
+    "risk": "Moderate",
+    "reboot_required": true,
+    "os_support": "both",
+    "conditions": {
+      "ram_tiers": ["<=8GB", "16GB"]
+    },
+    "questionnaire_deps": [],
+    "presets": ["Balanced", "Gaming Performance"],
+    "actions": [
+      {
+        "kind": "registry",
+        "hive": "HKLM",
+        "path": "SYSTEM\\CurrentControlSet\\Control",
+        "name": "SvcHostSplitThresholdInKB",
+        "value_type": "REG_DWORD",
+        "value": "{{RAM_KB}}",
+        "compare": "gte"
+      }
+    ]
+  },
+  {
+    "id": "storage_sense_enable",
+    "name": "Enable Storage Sense automatic cleanup",
+    "category": "Memory & Storage",
+    "description": "Allows Windows to automatically clear temporary files and recycle-bin clutter when disk space runs low.",
+    "technical_summary": "HKCU\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\StorageSense\\Parameters\\StoragePolicy\\01 = 1",
+    "risk": "Safe",
+    "reboot_required": false,
+    "os_support": "both",
+    "conditions": {},
+    "questionnaire_deps": [],
+    "presets": ["Minimal Safe", "Balanced"],
+    "actions": [
+      {
+        "kind": "registry",
+        "hive": "HKCU",
+        "path": "SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\StorageSense\\Parameters\\StoragePolicy",
+        "name": "01",
+        "value_type": "REG_DWORD",
+        "value": "1"
+      }
+    ]
+  },
+  {
+    "id": "disable_fast_startup",
+    "name": "Disable Fast Startup (clean kernel shutdown)",
+    "category": "Memory & Storage",
+    "description": "Makes Shut Down perform a true clean shutdown instead of partial hibernation. Helps prevent driver glitches and uptime buildup on NVMe SSDs; cold boot is 1–3 seconds slower.",
+    "technical_summary": "HKLM\\SYSTEM\\CurrentControlSet\\Control\\Session Manager\\Power\\HiberbootEnabled = 0",
+    "risk": "Moderate",
+    "reboot_required": true,
+    "os_support": "both",
+    "conditions": {},
+    "questionnaire_deps": [],
+    "presets": ["Balanced"],
+    "actions": [
+      {
+        "kind": "registry",
+        "hive": "HKLM",
+        "path": "SYSTEM\\CurrentControlSet\\Control\\Session Manager\\Power",
+        "name": "HiberbootEnabled",
+        "value_type": "REG_DWORD",
+        "value": "0"
+      }
+    ]
+  },
+  {
+    "id": "ntfs_last_access_off",
+    "name": "Disable NTFS last-access timestamp writes",
+    "category": "Memory & Storage",
+    "description": "Reduces minor metadata write amplification whenever folders or files are read on NTFS volumes.",
+    "technical_summary": "HKLM\\SYSTEM\\CurrentControlSet\\Control\\FileSystem\\NtfsDisableLastAccessUpdate = 2147483649 (0x80000001)",
+    "risk": "Moderate",
+    "reboot_required": true,
+    "os_support": "both",
+    "conditions": {
+      "storage_media": ["SSD"]
+    },
+    "questionnaire_deps": [],
+    "presets": [],
+    "actions": [
+      {
+        "kind": "registry",
+        "hive": "HKLM",
+        "path": "SYSTEM\\CurrentControlSet\\Control\\FileSystem",
+        "name": "NtfsDisableLastAccessUpdate",
+        "value_type": "REG_DWORD",
+        "value": "2147483649"
+      }
+    ]
+  },
+  {
+    "id": "power_plan_high_perf",
+    "name": "Activate High Performance power plan",
+    "category": "Power & Latency",
+    "description": "Keeps CPU clocks responsive without aggressive idle downclocking. On laptops this increases idle power draw, fan noise, and battery drain.",
+    "technical_summary": "powercfg /setactive 8c5e7fda-e8bf-4a96-9a85-a6e23a8c635c (High Performance)",
+    "risk": "Advanced",
+    "reboot_required": false,
+    "os_support": "both",
+    "conditions": {
+      "battery_warning_on_laptop": true
+    },
+    "questionnaire_deps": ["battery_life_priority"],
+    "presets": ["Gaming Performance"],
+    "actions": [
+      {
+        "kind": "power_cfg",
+        "setting": "active_scheme",
+        "value": "8c5e7fda-e8bf-4a96-9a85-a6e23a8c635c"
+      }
+    ]
+  },
+  {
+    "id": "usb_selective_suspend_off",
+    "name": "Disable USB selective suspend (AC power)",
+    "category": "Power & Latency",
+    "description": "Prevents Windows from putting idle USB ports to sleep while plugged in, avoiding brief wake lag on mice, headsets, or audio DACs.",
+    "technical_summary": "powercfg /setacvalueindex SCHEME_CURRENT USB SelectiveSuspend = 0",
+    "risk": "Moderate",
+    "reboot_required": false,
+    "os_support": "both",
+    "conditions": {
+      "battery_warning_on_laptop": true
+    },
+    "questionnaire_deps": ["battery_life_priority"],
+    "presets": ["Gaming Performance"],
+    "actions": [
+      {
+        "kind": "power_cfg",
+        "setting": "usb_selective_suspend_ac",
+        "value": "0"
+      }
+    ]
+  },
+  {
+    "id": "pcie_aspm_off_ac",
+    "name": "Disable PCIe Link State Power Management (AC)",
+    "category": "Power & Latency",
+    "description": "Disables PCIe ASPM sleep states while plugged in to minimize wake latency for GPUs and NVMe drives. Increases idle power draw on laptops.",
+    "technical_summary": "powercfg /setacvalueindex SCHEME_CURRENT PCIExpress ASPM = 0",
+    "risk": "Advanced",
+    "reboot_required": false,
+    "os_support": "both",
+    "conditions": {
+      "battery_warning_on_laptop": true
+    },
+    "questionnaire_deps": ["battery_life_priority"],
+    "presets": [],
+    "actions": [
+      {
+        "kind": "power_cfg",
+        "setting": "pcie_aspm_ac",
+        "value": "0"
+      }
+    ]
+  }
+]

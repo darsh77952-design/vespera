@@ -1,0 +1,106 @@
+@import "tailwindcss";
+
+@theme {
+  --color-slate-base: #121718;
+  --color-sage: #7FA68F;
+  --color-sage-hover: #90B6A0;
+  --color-sage-ink: #0E1412;
+
+  --color-text-primary: #F1F5F4;
+  --color-text-secondary: #B0BCBE;
+  --color-text-muted: #8C999C;
+
+  --font-sans: "Segoe UI Variable Text", "Segoe UI", system-ui, -apple-system, sans-serif;
+  --font-mono: "Cascadia Mono", Consolas, ui-monospace, SFMono-Regular, monospace;
+}
+
+@layer base {
+  html,
+  body,
+  #root {
+    height: 100%;
+    margin: 0;
+    padding: 0;
+    background: transparent;
+    color: #F1F5F4;
+    font-family: var(--font-sans);
+    font-size: 14.5px;
+    line-height: 1.5;
+    overflow: hidden;
+  }
+
+  * {
+    box-sizing: border-box;
+    border-color: rgba(255, 255, 255, 0.075);
+  }
+
+  input,
+  button,
+  select,
+  textarea {
+    font-family: inherit;
+  }
+
+  button:focus-visible,
+  input:focus-visible {
+    outline: 1.5px solid #7FA68F;
+    outline-offset: 1px;
+  }
+}
+
+/* Reserved strictly for future raw registry paths, commands, and execution logs */
+.font-mono-code {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+}
+
+/* Translucent slate surface utility matching Legion Toolkit rhythm */
+.slate-row {
+  background-color: rgba(255, 255, 255, 0.045);
+  border: 1px solid rgba(255, 255, 255, 0.075);
+  border-radius: 6px;
+}
+
+.slate-row-interactive {
+  background-color: rgba(255, 255, 255, 0.045);
+  border: 1px solid rgba(255, 255, 255, 0.075);
+  border-radius: 6px;
+  transition: background-color 140ms ease, border-color 140ms ease;
+}
+
+.slate-row-interactive:hover {
+  background-color: rgba(255, 255, 255, 0.07);
+}
+
+/* Sleek dark translucent scrollbars */
+::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+  background: rgba(255, 255, 255, 0.14);
+  border-radius: 4px;
+  border: 2px solid transparent;
+  background-clip: content-box;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: rgba(255, 255, 255, 0.24);
+  background-clip: content-box;
+}
+
+/* Hide number input spinners */
+input[type="number"]::-webkit-inner-spin-button,
+input[type="number"]::-webkit-outer-spin-button {
+  -webkit-appearance: none;
+  margin: 0;
+}
+
+input[type="number"] {
+  -moz-appearance: textfield;
+}
