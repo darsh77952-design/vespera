@@ -1,10 +1,11 @@
+use std::net::IpAddr;
 use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 use tokio::net::UdpSocket;
 
 use crate::elevation::check_elevation;
-use crate::process::run_powershell;
+use crate::process::{ps_escape, run_hidden_output_timeout, run_powershell_timeout};
 use crate::safety::{capture_dns_state, capture_nic_property_state, capture_snapshot};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -50,10 +51,6 @@ pub struct DnsApplyResult {
     pub message: String,
 }
 
-fn ps_escape(s: &str) -> String {
-    s.replace('\'', "''")
-}
-
 /// Safe whitelist of recognized NIC advanced property keywords (zero snake-oil TCP hacks).
 const SAFE_NIC_KEYWORDS: &[(&str, &str)] = &[
     ("*EEE", "Energy-Efficient Ethernet reduces idle link power. Disabling may slightly raise laptop power draw."),
@@ -72,21 +69,27 @@ const SAFE_NIC_KEYWORDS: &[(&str, &str)] = &[
 pub fn list_active_adapters() -> Result<Vec<ActiveAdapterDetail>, String> {
     let script = r#"$ErrorActionPreference = 'SilentlyContinue'
 $route = Get-NetRoute -DestinationPrefix '0.0.0.0/0' | Sort-Object RouteMetric, InterfaceMetric | Select-Object -First 1
+if (-not $route) {
+    $route = Get-NetRoute -DestinationPrefix '::/0' | Sort-Object RouteMetric, InterfaceMetric | Select-Object -First 1
+}
 $defaultIdx = if ($route) { [int]$route.InterfaceIndex } else { -1 }
 
 $adapters = @(Get-NetAdapter -Physical | Where-Object { $_.Status -eq 'Up' })
-if ($adapters.Count -eq 0 -and $route) {
-    $fallback = Get-NetAdapter -InterfaceIndex $route.InterfaceIndex
-    if ($fallback) { $adapters = @($fallback) }
+if ($defaultIdx -ge 0 -and -not ($adapters | Where-Object { [int]$_.ifIndex -eq $defaultIdx })) {
+    $defaultAdapter = Get-NetAdapter -InterfaceIndex $defaultIdx
+    if ($defaultAdapter -and $defaultAdapter.Status -eq 'Up') {
+        $adapters = @($defaultAdapter) + $adapters
+    }
 }
 if ($adapters.Count -eq 0) {
-    throw 'No active network adapter found.'
+    '[]'
+    return
 }
 
 $list = @()
 foreach ($adapter in $adapters) {
-    $dns4 = @(Get-DnsClientServerAddress -InterfaceIndex $adapter.ifIndex -AddressFamily IPv4 | Select-Object -ExpandProperty ServerAddresses)
-    $dns6 = @(Get-DnsClientServerAddress -InterfaceIndex $adapter.ifIndex -AddressFamily IPv6 | Select-Object -ExpandProperty ServerAddresses)
+    $dns4 = @(Get-DnsClientServerAddress -InterfaceIndex $adapter.ifIndex -AddressFamily IPv4 | Select-Object -ExpandProperty ServerAddresses | Where-Object { $_ })
+    $dns6 = @(Get-DnsClientServerAddress -InterfaceIndex $adapter.ifIndex -AddressFamily IPv6 | Select-Object -ExpandProperty ServerAddresses | Where-Object { $_ })
     $regPath = "HKLM:\SYSTEM\CurrentControlSet\Services\Tcpip\Parameters\Interfaces\$($adapter.InterfaceGuid)"
     $ns = (Get-ItemProperty -Path $regPath -Name NameServer -ErrorAction SilentlyContinue).NameServer
     $isDhcp = [string]::IsNullOrWhiteSpace($ns)
@@ -100,18 +103,26 @@ foreach ($adapter in $adapters) {
         name = [string]$adapter.Name
         description = [string]$adapter.InterfaceDescription
         adapter_type = $aType
-        link_speed = [string]$adapter.LinkSpeed
+        link_speed = if ($adapter.LinkSpeed) { [string]$adapter.LinkSpeed } else { 'N/A' }
         dhcp = $isDhcp
-        ipv4_dns = $dns4
-        ipv6_dns = $dns6
+        ipv4_dns = @($dns4)
+        ipv6_dns = @($dns6)
         is_default_route = ([int]$adapter.ifIndex -eq $defaultIdx)
     }
 }
 $list | ConvertTo-Json -Compress -Depth 4"#;
 
-    let raw = run_powershell(script)?;
+    let raw = run_powershell_timeout(script, Duration::from_secs(30))?;
+    parse_adapters_json(&raw)
+}
+
+fn parse_adapters_json(raw: &str) -> Result<Vec<ActiveAdapterDetail>, String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed == "null" {
+        return Ok(vec![]);
+    }
     let val: serde_json::Value =
-        serde_json::from_str(&raw).map_err(|e| format!("Failed to parse adapters JSON: {e}"))?;
+        serde_json::from_str(trimmed).map_err(|e| format!("Failed to parse adapters JSON: {e}"))?;
     let arr = match val {
         serde_json::Value::Array(a) => a,
         obj @ serde_json::Value::Object(_) => vec![obj],
@@ -121,7 +132,7 @@ $list | ConvertTo-Json -Compress -Depth 4"#;
         .into_iter()
         .filter_map(|v| serde_json::from_value(v).ok())
         .collect();
-    out.sort_by(|a, b| b.is_default_route.cmp(&a.is_default_route));
+    out.sort_by_key(|a| std::cmp::Reverse(a.is_default_route));
     Ok(out)
 }
 
@@ -151,15 +162,21 @@ fn build_dns_query(tx_id: u16) -> Vec<u8> {
 }
 
 async fn probe_dns_server(ip: &str, probes: u32) -> (Option<f64>, Option<f64>, u32) {
-    let addr = format!("{ip}:53");
+    let Ok(parsed_ip) = ip.trim().parse::<IpAddr>() else {
+        return (None, None, 0);
+    };
+    let (bind_addr, target_addr) = match parsed_ip {
+        IpAddr::V4(v4) => ("0.0.0.0:0", format!("{v4}:53")),
+        IpAddr::V6(v6) => ("[::]:0", format!("[{v6}]:53")),
+    };
     let mut times = Vec::new();
     let timeout = Duration::from_millis(1500);
 
     for i in 0..probes {
-        let Ok(sock) = UdpSocket::bind("0.0.0.0:0").await else {
+        let Ok(sock) = UdpSocket::bind(bind_addr).await else {
             continue;
         };
-        if sock.connect(&addr).await.is_err() {
+        if sock.connect(&target_addr).await.is_err() {
             continue;
         }
         let tx = 0x5600u16.wrapping_add(i as u16);
@@ -186,14 +203,36 @@ async fn probe_dns_server(ip: &str, probes: u32) -> (Option<f64>, Option<f64>, u
     (Some(avg), Some(min), successes)
 }
 
+fn select_current_dns_pair(current_dns: &[String]) -> (Option<String>, Option<String>) {
+    let mut v4 = Vec::new();
+    let mut v6_global = Vec::new();
+    for raw in current_dns {
+        let s = raw.trim();
+        let Ok(ip) = s.parse::<IpAddr>() else {
+            continue;
+        };
+        match ip {
+            IpAddr::V4(addr) if !addr.is_unspecified() => v4.push(s.to_string()),
+            IpAddr::V6(addr)
+                if !addr.is_unspecified()
+                    && !addr.is_loopback()
+                    && !addr.is_unicast_link_local() =>
+            {
+                v6_global.push(s.to_string());
+            }
+            _ => {}
+        }
+    }
+    if !v4.is_empty() {
+        (v4.first().cloned(), v4.get(1).cloned())
+    } else {
+        (v6_global.first().cloned(), v6_global.get(1).cloned())
+    }
+}
+
 pub async fn benchmark_dns(current_dns: Vec<String>) -> Result<Vec<DnsBenchmarkRow>, String> {
-    // Pick the first valid IPv4 address (ignoring IPv6 entries or stray whitespace)
-    let ipv4_list: Vec<String> = current_dns
-        .into_iter()
-        .map(|s| s.trim().to_string())
-        .filter(|s| s.contains('.') && !s.is_empty())
-        .collect();
-    let cur_primary = ipv4_list.first().cloned();
+    // Prefer valid IPv4 DNS; fall back to global IPv6 DNS for IPv6-only adapters.
+    let (cur_primary, cur_secondary) = select_current_dns_pair(&current_dns);
     let presets: Vec<(&str, &str, &str, &str)> = vec![
         ("cloudflare", "Cloudflare", "1.1.1.1", "1.0.0.1"),
         ("google", "Google", "8.8.8.8", "8.8.4.4"),
@@ -213,7 +252,7 @@ pub async fn benchmark_dns(current_dns: Vec<String>) -> Result<Vec<DnsBenchmarkR
             "current",
             "Current DNS (ISP)",
             ip.clone(),
-            ipv4_list.get(1).cloned(),
+            cur_secondary,
             true,
         ));
     }
@@ -276,6 +315,17 @@ pub fn apply_dns_servers(
     reset_dhcp: bool,
     requested_dry_run: bool,
 ) -> Result<DnsApplyResult, String> {
+    if !reset_dhcp {
+        if servers.is_empty() {
+            return Err("No DNS server addresses provided.".to_string());
+        }
+        for s in &servers {
+            if s.trim().parse::<IpAddr>().is_err() {
+                return Err(format!("Invalid DNS IP address: '{s}'"));
+            }
+        }
+    }
+
     let elevated = check_elevation().is_elevated;
     if requested_dry_run || !elevated {
         let plan = if reset_dhcp {
@@ -313,12 +363,12 @@ pub fn apply_dns_servers(
     } else {
         let list = servers
             .iter()
-            .map(|s| format!("'{}'", ps_escape(s)))
+            .map(|s| format!("'{}'", ps_escape(s.trim())))
             .collect::<Vec<_>>()
             .join(",");
         format!("Set-DnsClientServerAddress -InterfaceAlias '{alias_esc}' -ServerAddresses @({list})")
     };
-    run_powershell(&script)?;
+    run_powershell_timeout(&script, Duration::from_secs(30))?;
 
     Ok(DnsApplyResult {
         dry_run: false,
@@ -350,13 +400,18 @@ $props = @(Get-NetAdapterAdvancedProperty -Name '{alias_esc}' | ForEach-Object {
 $props | ConvertTo-Json -Depth 4 -Compress"#
     );
 
-    let raw = run_powershell(&script)?;
-    if raw.is_empty() {
+    let raw = run_powershell_timeout(&script, Duration::from_secs(30))?;
+    parse_nic_properties_json(&raw)
+}
+
+fn parse_nic_properties_json(raw: &str) -> Result<Vec<NicPropertyInfo>, String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed == "null" {
         return Ok(vec![]);
     }
 
-    let val: serde_json::Value =
-        serde_json::from_str(&raw).map_err(|e| format!("Failed to parse NIC properties: {e}"))?;
+    let val: serde_json::Value = serde_json::from_str(trimmed)
+        .map_err(|e| format!("Failed to parse NIC properties: {e}"))?;
     let arr = match val {
         serde_json::Value::Array(a) => a,
         obj @ serde_json::Value::Object(_) => vec![obj],
@@ -440,7 +495,7 @@ pub fn set_nic_property(
     let script = format!(
         "Set-NetAdapterAdvancedProperty -Name '{alias_esc}' -RegistryKeyword '{kw_esc}' -DisplayValue '{val_esc}'"
     );
-    run_powershell(&script)?;
+    run_powershell_timeout(&script, Duration::from_secs(30))?;
 
     Ok(DnsApplyResult {
         dry_run: false,
@@ -480,28 +535,17 @@ pub fn flush_dns_cache(requested_dry_run: bool) -> Result<DnsApplyResult, String
         });
     }
 
-    let mut cmd = std::process::Command::new("ipconfig.exe");
-    cmd.arg("/flushdns");
-    #[cfg(target_os = "windows")]
-    {
-        use std::os::windows::process::CommandExt;
-        cmd.creation_flags(0x0800_0000);
-    }
-
-    let output = cmd
-        .output()
+    let output = run_hidden_output_timeout("ipconfig.exe", &["/flushdns"], Duration::from_secs(15))
         .map_err(|e| format!("Failed to run ipconfig.exe: {e}"))?;
 
-    let stdout = String::from_utf8_lossy(&output.stdout).trim().to_string();
-    let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
-    let combined = match (stdout.is_empty(), stderr.is_empty()) {
-        (false, false) => format!("{stdout} ({stderr})"),
-        (false, true) => stdout,
-        (true, false) => stderr,
+    let combined = match (output.stdout.is_empty(), output.stderr.is_empty()) {
+        (false, false) => format!("{} ({})", output.stdout, output.stderr),
+        (false, true) => output.stdout,
+        (true, false) => output.stderr,
         (true, true) => String::new(),
     };
 
-    if !output.status.success() {
+    if !output.success {
         let dnscache_disabled = crate::safety::capture_service_state("Dnscache")
             .ok()
             .map(|item| match item {
@@ -538,6 +582,63 @@ mod tests {
             format_flush_dns_error("Access denied by policy.", false),
             "Access denied by policy."
         );
+    }
+
+    #[test]
+    fn disconnected_and_vpn_adapters_parse_cleanly() {
+        assert!(parse_adapters_json("[]").unwrap().is_empty());
+        assert!(parse_adapters_json("").unwrap().is_empty());
+        assert!(parse_adapters_json("null").unwrap().is_empty());
+
+        let vpn_json = r#"[
+            {"name":"Wi-Fi","description":"Intel Wi-Fi 6","adapter_type":"Wi-Fi","link_speed":"600 Mbps","dhcp":true,"ipv4_dns":["192.168.1.1"],"ipv6_dns":[],"is_default_route":false},
+            {"name":"wg0","description":"WireGuard Tunnel","adapter_type":"Other","link_speed":"100 Gbps","dhcp":false,"ipv4_dns":[],"ipv6_dns":["2606:4700:4700::1111"],"is_default_route":true}
+        ]"#;
+        let list = parse_adapters_json(vpn_json).unwrap();
+        assert_eq!(list.len(), 2);
+        // Default route (VPN) must be sorted first
+        assert_eq!(list[0].name, "wg0");
+        assert!(list[0].is_default_route);
+        assert_eq!(list[0].ipv6_dns, vec!["2606:4700:4700::1111"]);
+    }
+
+    #[test]
+    fn select_current_dns_handles_ipv6_only_and_malformed_entries() {
+        assert_eq!(
+            select_current_dns_pair(&["fe80::1".into(), "8.8.8.8".into()]),
+            (Some("8.8.8.8".into()), None)
+        );
+        assert_eq!(
+            select_current_dns_pair(&["fe80::1".into(), "2606:4700:4700::1111".into(), "2606:4700:4700::1001".into()]),
+            (
+                Some("2606:4700:4700::1111".into()),
+                Some("2606:4700:4700::1001".into())
+            )
+        );
+        assert_eq!(
+            select_current_dns_pair(&["not-an-ip".into(), "".into(), "fe80::1".into()]),
+            (None, None)
+        );
+    }
+
+    #[tokio::test]
+    async fn unreachable_or_invalid_dns_server_returns_none_cleanly() {
+        let (avg, min, ok) = probe_dns_server("invalid-host;bad", 2).await;
+        assert_eq!((avg, min, ok), (None, None, 0));
+    }
+
+    #[test]
+    fn apply_dns_rejects_malformed_ip_even_in_dry_run() {
+        assert!(apply_dns_servers("Wi-Fi", vec!["1.1.1.1; whoami".into()], false, true).is_err());
+        assert!(apply_dns_servers("Wi-Fi", vec![], false, true).is_err());
+        let ok = apply_dns_servers("Wi-Fi", vec!["1.1.1.1".into()], false, true).unwrap();
+        assert!(ok.dry_run);
+    }
+
+    #[test]
+    fn nic_properties_handles_empty_and_null() {
+        assert!(parse_nic_properties_json("").unwrap().is_empty());
+        assert!(parse_nic_properties_json("null").unwrap().is_empty());
     }
 
     #[tokio::test]

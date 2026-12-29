@@ -21,6 +21,7 @@ import {
   getElevationStatus,
   getVerificationState,
   launchSystemRestoreUi,
+  listSnapshots,
   revertSnapshot,
 } from "./lib/tauri";
 import type {
@@ -37,7 +38,7 @@ import {
   type ProfileContext,
   type QuestionnaireAnswers,
 } from "./types/catalog";
-import type { RevertReport, VerificationState } from "./types/safety";
+import type { RevertReport, Snapshot, VerificationState } from "./types/safety";
 import type { ProfileImportResult } from "./types/system";
 
 function computePresetIds(
@@ -88,10 +89,19 @@ export default function App() {
   const [verification, setVerification] = useState<VerificationState | null>(
     null
   );
+  const [pendingSnapshot, setPendingSnapshot] = useState<
+    Snapshot | null | undefined
+  >(undefined);
   const [bannerDismissed, setBannerDismissed] = useState<boolean>(false);
   const [bannerBusy, setBannerBusy] = useState<boolean>(false);
   const [externalRevertReport, setExternalRevertReport] =
     useState<RevertReport | null>(null);
+
+  const scanSeqRef = useRef(0);
+  const catalogSeqRef = useRef(0);
+  const verificationSeqRef = useRef(0);
+  const applyInFlightRef = useRef(false);
+  const bannerInFlightRef = useRef(false);
 
   const profileContext: ProfileContext | null = useMemo(() => {
     if (!hardware) return null;
@@ -104,10 +114,12 @@ export default function App() {
   }, [hardware, overrides]);
 
   const runScan = useCallback(async () => {
+    const seq = ++scanSeqRef.current;
     setIsScanning(true);
     setScanError(null);
     try {
       const profile = await detectHardware();
+      if (seq !== scanSeqRef.current) return;
       setHardware(profile);
       setOverrides((prev) => ({
         ...prev,
@@ -115,19 +127,24 @@ export default function App() {
         formFactor: profile.form_factor === "Laptop" ? "Laptop" : "Desktop",
       }));
     } catch (err) {
+      if (seq !== scanSeqRef.current) return;
       setScanError(err instanceof Error ? err.message : String(err));
     } finally {
-      setIsScanning(false);
+      if (seq === scanSeqRef.current) {
+        setIsScanning(false);
+      }
     }
   }, []);
 
   const refreshCatalog = useCallback(
     async (ctx: ProfileContext | null, ans: QuestionnaireAnswers) => {
       if (!ctx) return;
+      const seq = ++catalogSeqRef.current;
       setCatalogLoading(true);
       setCatalogError(null);
       try {
         const evaluated = await evaluateCatalog(ctx, ans);
+        if (seq !== catalogSeqRef.current) return;
         setCatalog(evaluated);
         if (!hasInitRef.current) {
           hasInitRef.current = true;
@@ -146,18 +163,36 @@ export default function App() {
           });
         }
       } catch (err) {
+        if (seq !== catalogSeqRef.current) return;
         setCatalogError(err instanceof Error ? err.message : String(err));
       } finally {
-        setCatalogLoading(false);
+        if (seq === catalogSeqRef.current) {
+          setCatalogLoading(false);
+        }
       }
     },
     []
   );
 
   const refreshVerification = useCallback(async () => {
+    const seq = ++verificationSeqRef.current;
     try {
       const state = await getVerificationState();
+      if (seq !== verificationSeqRef.current) return;
       setVerification(state);
+      if (!state.pending) {
+        setPendingSnapshot(undefined);
+        return;
+      }
+      try {
+        const snaps = await listSnapshots();
+        if (seq !== verificationSeqRef.current) return;
+        const found = snaps.find((s) => s.id === state.pending?.snapshot_id) ?? null;
+        setPendingSnapshot(found);
+      } catch {
+        if (seq !== verificationSeqRef.current) return;
+        setPendingSnapshot(undefined);
+      }
     } catch {
       // Ignore quietly if unavailable
     }
@@ -200,6 +235,13 @@ export default function App() {
   };
 
   const handleToggleTweak = (id: string) => {
+    const target = catalog.find((t) => t.id === id);
+    if (
+      target &&
+      (target.status === "protected" || target.status === "incompatible")
+    ) {
+      return;
+    }
     setActivePreset("Custom");
     setSelectedIds((prev) =>
       prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]
@@ -237,7 +279,8 @@ export default function App() {
   };
 
   const handleRunApply = async (runDryRun: boolean) => {
-    if (!profileContext) return;
+    if (!profileContext || applyInFlightRef.current) return;
+    applyInFlightRef.current = true;
     setApplyRunning(true);
     setApplyError(null);
     try {
@@ -261,11 +304,14 @@ export default function App() {
     } catch (err) {
       setApplyError(err instanceof Error ? err.message : String(err));
     } finally {
+      applyInFlightRef.current = false;
       setApplyRunning(false);
     }
   };
 
   const handleConfirmOk = async () => {
+    if (bannerInFlightRef.current) return;
+    bannerInFlightRef.current = true;
     setBannerBusy(true);
     try {
       const result = await confirmVerificationOk();
@@ -277,12 +323,14 @@ export default function App() {
         text: err instanceof Error ? err.message : String(err),
       });
     } finally {
+      bannerInFlightRef.current = false;
       setBannerBusy(false);
     }
   };
 
   const handleBannerRevert = async () => {
-    if (!verification?.pending) return;
+    if (!verification?.pending || bannerInFlightRef.current) return;
+    bannerInFlightRef.current = true;
     setBannerBusy(true);
     try {
       const isUnElevated = elevation !== null && !elevation.is_elevated;
@@ -298,7 +346,19 @@ export default function App() {
         text: err instanceof Error ? err.message : String(err),
       });
     } finally {
+      bannerInFlightRef.current = false;
       setBannerBusy(false);
+    }
+  };
+
+  const handleBannerSystemRestore = async () => {
+    try {
+      await launchSystemRestoreUi();
+    } catch (err) {
+      setNotice({
+        tone: "error",
+        text: err instanceof Error ? err.message : String(err),
+      });
     }
   };
 
@@ -324,11 +384,12 @@ export default function App() {
           {verification && !bannerDismissed && (
             <PostRebootBanner
               state={verification}
+              pendingSnapshot={pendingSnapshot}
               busy={bannerBusy}
               onConfirmOk={() => void handleConfirmOk()}
               onRevert={() => void handleBannerRevert()}
               onRemindLater={() => setBannerDismissed(true)}
-              onOpenSystemRestore={() => void launchSystemRestoreUi()}
+              onOpenSystemRestore={() => void handleBannerSystemRestore()}
             />
           )}
 
@@ -406,6 +467,7 @@ export default function App() {
                 onStepSelect={setActiveSection}
                 onBack={() => setActiveSection("review")}
                 onOpenSafety={() => setActiveSection("rollback")}
+                onNotify={setNotice}
               />
             ) : activeSection === "expert" ? (
               <TweaksView
@@ -445,6 +507,7 @@ export default function App() {
                 onVerificationChange={(next) => {
                   setVerification(next);
                   setBannerDismissed(false);
+                  void refreshVerification();
                 }}
                 onNotify={setNotice}
                 externalRevertReport={externalRevertReport}
@@ -462,7 +525,7 @@ export default function App() {
                 onNotify={setNotice}
               />
             ) : (
-              <AboutView />
+              <AboutView onNotify={setNotice} />
             )}
           </div>
         </main>

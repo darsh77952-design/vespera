@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import {
   ArrowLeft,
   Check,
@@ -13,6 +13,7 @@ import {
 import { openLogsFolder } from "../lib/tauri";
 import type { ElevationStatus, NavSection } from "../types/hardware";
 import type { ApplyReport, EvaluatedTweak } from "../types/catalog";
+import type { AppNotice } from "./SafetyView";
 
 interface ApplyViewProps {
   selectedTweaks: EvaluatedTweak[];
@@ -26,6 +27,7 @@ interface ApplyViewProps {
   onStepSelect: (step: NavSection) => void;
   onBack: () => void;
   onOpenSafety: () => void;
+  onNotify?: (notice: AppNotice | null) => void;
 }
 
 const WIZARD_STEPS: { id: NavSection; label: string }[] = [
@@ -74,9 +76,23 @@ export function ApplyView({
   onStepSelect,
   onBack,
   onOpenSafety,
+  onNotify,
 }: ApplyViewProps) {
   const [copied, setCopied] = useState(false);
   const [filter, setFilter] = useState<LogFilter>("all");
+  const copyTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    setFilter("all");
+  }, [report]);
+
+  useEffect(() => {
+    return () => {
+      if (copyTimerRef.current !== null) {
+        window.clearTimeout(copyTimerRef.current);
+      }
+    };
+  }, []);
 
   const isUnElevated = elevation !== null && !elevation.is_elevated;
   const effectiveDryRun = dryRun || isUnElevated;
@@ -116,9 +132,29 @@ export function ApplyView({
     try {
       await navigator.clipboard.writeText(text);
       setCopied(true);
-      setTimeout(() => setCopied(false), 1800);
+      if (copyTimerRef.current !== null) {
+        window.clearTimeout(copyTimerRef.current);
+      }
+      copyTimerRef.current = window.setTimeout(() => {
+        setCopied(false);
+        copyTimerRef.current = null;
+      }, 1800);
     } catch {
-      // Ignore clipboard failure
+      onNotify?.({
+        tone: "warn",
+        text: "Could not copy log to clipboard.",
+      });
+    }
+  };
+
+  const handleOpenLogs = async () => {
+    try {
+      await openLogsFolder();
+    } catch (err) {
+      onNotify?.({
+        tone: "error",
+        text: err instanceof Error ? err.message : String(err),
+      });
     }
   };
 
@@ -295,7 +331,7 @@ export function ApplyView({
 
               <button
                 type="button"
-                onClick={() => void openLogsFolder()}
+                onClick={() => void handleOpenLogs()}
                 className="h-8 px-3 rounded-[4px] border border-white/[0.10] bg-white/[0.05] hover:bg-white/[0.09] text-[#F1F5F4] text-[13px] font-medium flex items-center gap-1.5 cursor-pointer"
               >
                 <FolderOpen className="w-3.5 h-3.5 text-[#B0BCBE]" strokeWidth={1.5} />
@@ -351,7 +387,7 @@ export function ApplyView({
                       <div className="text-[#8C999C] break-all mt-0.5 pl-2">
                         {entry.target}
                       </div>
-                      <div className="text-[#B0BCBE] mt-0.5 pl-2">
+                      <div className="text-[#B0BCBE] mt-0.5 pl-2 break-words">
                         {entry.detail}
                       </div>
                     </div>

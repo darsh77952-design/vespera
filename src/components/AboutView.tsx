@@ -1,11 +1,26 @@
 import { FolderOpen, ShieldCheck } from "lucide-react";
 import { openVesperaFolder } from "../lib/tauri";
+import type { AppNotice } from "./SafetyView";
 
-export function AboutView() {
+interface AboutViewProps {
+  onNotify?: (notice: AppNotice | null) => void;
+}
+
+export function AboutView({ onNotify }: AboutViewProps) {
+  const handleOpenFolder = async () => {
+    try {
+      await openVesperaFolder();
+    } catch (err) {
+      onNotify?.({
+        tone: "error",
+        text: err instanceof Error ? err.message : String(err),
+      });
+    }
+  };
   return (
     <div className="h-full flex flex-col min-h-0">
       <div className="shrink-0 px-8 pt-6 pb-5 border-b border-white/[0.06]">
-        <div className="text-[13px] text-[#8C999C] mb-1">v0.1.0</div>
+        <div className="text-[13px] text-[#8C999C] mb-1">v0.1.1</div>
         <h1 className="text-[22px] leading-7 font-semibold text-[#F1F5F4] tracking-[-0.01em]">
           About Vespera
         </h1>
@@ -52,7 +67,7 @@ export function AboutView() {
 
           <button
             type="button"
-            onClick={() => void openVesperaFolder()}
+            onClick={() => void handleOpenFolder()}
             className="h-8 px-3 rounded-[4px] border border-white/[0.10] bg-white/[0.05] hover:bg-white/[0.09] text-[#F1F5F4] text-[13px] font-medium shrink-0 cursor-pointer"
           >
             Open folder

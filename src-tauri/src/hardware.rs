@@ -1,9 +1,11 @@
+use std::time::Duration;
+
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use winreg::enums::HKEY_LOCAL_MACHINE;
 use winreg::RegKey;
 
-use crate::process::run_powershell;
+use crate::process::run_powershell_timeout;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct OsInfo {
@@ -106,17 +108,37 @@ fn read_os_from_registry() -> (String, String, u32, u32) {
         build_number = cv
             .get_value::<String, _>("CurrentBuildNumber")
             .ok()
-            .and_then(|s| s.parse::<u32>().ok())
+            .and_then(|s| s.trim().parse::<u32>().ok())
             .unwrap_or(0);
         ubr = cv.get_value::<u32, _>("UBR").unwrap_or(0);
     }
 
+    let (product_name, _os_ver) = normalize_os_identity(&product_name, build_number);
+
+    (product_name, display_version, build_number, ubr)
+}
+
+fn normalize_os_identity(raw_product_name: &str, build_number: u32) -> (String, String) {
+    let trimmed = raw_product_name.trim();
+    let mut product_name = if trimmed.is_empty() {
+        "Windows".to_string()
+    } else {
+        trimmed.to_string()
+    };
     // Microsoft keeps ProductName as "Windows 10 ..." in the registry on Win11.
     if build_number >= 22000 && product_name.starts_with("Windows 10") {
         product_name = product_name.replacen("Windows 10", "Windows 11", 1);
     }
+    let os_version = if build_number >= 22000 { "11" } else { "10" }.to_string();
+    (product_name, os_version)
+}
 
-    (product_name, display_version, build_number, ubr)
+fn non_empty_or(val: &Value, fallback: &str) -> String {
+    val.as_str()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or(fallback)
+        .to_string()
 }
 
 fn infer_ram_tier(rounded_gb: u32) -> String {
@@ -170,25 +192,43 @@ fn detect_gpu_vendor(name: &str, compat: &str, pnp_id: &str) -> String {
 }
 
 fn infer_is_discrete(name: &str, vendor: &str, vram_mb: u64) -> bool {
-    let lower = name.to_lowercase();
+    let lower = name
+        .to_lowercase()
+        .replace("(r)", " ")
+        .replace("(tm)", " ")
+        .replace(['®', '™'], " ");
+    let compact = lower.split_whitespace().collect::<Vec<_>>().join(" ");
+
     // Known integrated naming patterns
-    if lower.contains("uhd graphics")
-        || lower.contains("hd graphics")
-        || lower.contains("iris")
-        || lower.contains("vega 8")
-        || lower.contains("vega 7")
-        || lower.contains("vega 6")
-        || lower.contains("vega 3")
-        || lower.contains("radeon(tm) graphics")
-        || lower.contains("radeon 780m")
-        || lower.contains("radeon 680m")
-        || lower.contains("radeon 760m")
-        || lower.contains("radeon 660m")
-        || lower.contains("radeon 610m")
-        || lower.contains("radeon 890m")
-        || lower.contains("radeon 880m")
-        || lower.contains("intel(r) graphics")
-        || lower.contains("microsoft basic")
+    if compact.contains("uhd graphics")
+        || compact.contains("hd graphics")
+        || compact.contains("iris")
+        || compact.contains("vega 11")
+        || compact.contains("vega 10")
+        || compact.contains("vega 9")
+        || compact.contains("vega 8")
+        || compact.contains("vega 7")
+        || compact.contains("vega 6")
+        || compact.contains("vega 3")
+        || compact.contains("vega 2")
+        || compact == "amd radeon graphics"
+        || compact.contains("radeon graphics")
+        || compact.contains("radeon 890m")
+        || compact.contains("radeon 880m")
+        || compact.contains("radeon 860m")
+        || compact.contains("radeon 840m")
+        || compact.contains("radeon 820m")
+        || compact.contains("radeon 780m")
+        || compact.contains("radeon 760m")
+        || compact.contains("radeon 740m")
+        || compact.contains("radeon 680m")
+        || compact.contains("radeon 660m")
+        || compact.contains("radeon 610m")
+        || compact.contains("radeon 8060s")
+        || compact.contains("radeon 8050s")
+        || compact.contains("radeon 8040s")
+        || compact.contains("intel graphics")
+        || compact.contains("microsoft basic")
     {
         return false;
     }
@@ -197,11 +237,18 @@ fn infer_is_discrete(name: &str, vendor: &str, vram_mb: u64) -> bool {
         return true;
     }
 
-    if lower.contains("intel arc") && !lower.contains("arc graphics") {
-        return true;
+    if compact.contains("intel arc") {
+        // "Intel Arc Graphics" (Meteor Lake / Lunar Lake) is integrated;
+        // discrete Arc cards carry model numbers (e.g. "Arc A770", "Arc B580").
+        return !compact.contains("arc graphics");
     }
 
-    if vendor == "AMD" && (lower.contains("rx ") || lower.contains("pro w") || vram_mb >= 3500) {
+    if vendor == "AMD"
+        && (compact.contains("rx ")
+            || compact.contains("pro w")
+            || compact.contains("pro v")
+            || vram_mb >= 3500)
+    {
         return true;
     }
 
@@ -226,7 +273,6 @@ fn is_virtual_display_adapter(name: &str) -> bool {
 
 pub fn detect_hardware() -> Result<HardwareProfile, String> {
     let (edition_name, display_version, build_number, ubr) = read_os_from_registry();
-    let os_version = if build_number >= 22000 { "11" } else { "10" }.to_string();
 
     // Single structured PowerShell CIM/PnP query — no wmic, no console window.
     let ps_script = r#"
@@ -261,12 +307,15 @@ Get-ChildItem -Path $displayClassPath -ErrorAction SilentlyContinue | Where-Obje
         $mem = $props.'HardwareInformation.qwMemorySize'
         if (-not $mem) { $mem = $props.'HardwareInformation.MemorySize' }
         $memBytes = 0L
-        if ($mem -is [byte[]]) {
-            if ($mem.Length -ge 8) { $memBytes = [BitConverter]::ToInt64($mem, 0) }
-            elseif ($mem.Length -ge 4) { $memBytes = [uint64][BitConverter]::ToUInt32($mem, 0) }
-        } elseif ($mem) {
-            $memBytes = [int64]$mem
-        }
+        try {
+            if ($mem -is [byte[]]) {
+                if ($mem.Length -ge 8) { $memBytes = [uint64][BitConverter]::ToUInt64($mem, 0) }
+                elseif ($mem.Length -ge 4) { $memBytes = [uint64][BitConverter]::ToUInt32($mem, 0) }
+            } elseif ($mem -and [double]$mem -gt 0) {
+                $memBytes = [uint64]$mem
+            }
+        } catch { $memBytes = 0L }
+        if ($memBytes -gt 274877906944L) { $memBytes = 0L }
         $regList += [ordered]@{
             name = [string]$props.DriverDesc
             compat = [string]$props.ProviderName
@@ -297,11 +346,15 @@ Get-CimInstance Win32_VideoController | Where-Object { $_.Name -and ($_.Name -no
     if ($regMatch -and $regMatch.vram_bytes -gt 0) {
         $vramBytes = $regMatch.vram_bytes
     } elseif ($_.AdapterRAM) {
-        $vramBytes = [uint64]$_.AdapterRAM
+        try {
+            $rawRam = [double]$_.AdapterRAM
+            if ($rawRam -gt 0) { $vramBytes = [int64]$rawRam }
+        } catch { $vramBytes = 0L }
     }
 
     $compat = [string]$_.AdapterCompatibility
     if (-not $compat -and $regMatch) { $compat = $regMatch.compat }
+    $isActive = ($null -eq $_.ConfigManagerErrorCode) -or ([int]$_.ConfigManagerErrorCode -eq 0)
 
     $gpus += [ordered]@{
         name = [string]$_.Name
@@ -309,7 +362,7 @@ Get-CimInstance Win32_VideoController | Where-Object { $_.Name -and ($_.Name -no
         vram_bytes = [int64]$vramBytes
         driver_version = [string]$_.DriverVersion
         pnp_id = $pnpId
-        active = $true
+        active = $isActive
     }
     if ($venDev) { $seenKeys[$venDev] = $true }
     $seenKeys[([string]$_.Name).ToLower().Trim()] = $true
@@ -367,31 +420,33 @@ foreach ($reg in $regList) {
     $seenKeys[$nameKey] = $true
 }
 
-# System drive C: physical disk detection
+# System drive physical disk detection
+$sysLetter = if ($env:SystemDrive) { ($env:SystemDrive -replace ':', '').Trim() } else { 'C' }
+if (-not $sysLetter) { $sysLetter = 'C' }
 $storageModel = 'Unknown'
 $mediaType = 'Unknown'
 $busType = 'Unknown'
 $sizeBytes = 0L
-$part = Get-Partition -DriveLetter C -ErrorAction SilentlyContinue
+$part = Get-Partition -DriveLetter $sysLetter -ErrorAction SilentlyContinue
 if ($part) {
     $pd = Get-PhysicalDisk -ErrorAction SilentlyContinue | Where-Object { [int]$_.DeviceId -eq [int]$part.DiskNumber } | Select-Object -First 1
     if ($pd) {
         $storageModel = [string]$pd.FriendlyName
         $mediaType = [string]$pd.MediaType
         $busType = [string]$pd.BusType
-        $sizeBytes = [int64]$pd.Size
+        try { if ($pd.Size -and [double]$pd.Size -gt 0) { $sizeBytes = [int64]$pd.Size } } catch {}
     }
 }
-if ($storageModel -eq 'Unknown') {
+if ($storageModel -eq 'Unknown' -or [string]::IsNullOrWhiteSpace($storageModel)) {
     $dd = Get-CimInstance Win32_DiskDrive | Select-Object -First 1
     if ($dd) {
         $storageModel = [string]$dd.Model
-        $sizeBytes = [int64]$dd.Size
+        try { if ($dd.Size -and [double]$dd.Size -gt 0) { $sizeBytes = [int64]$dd.Size } } catch {}
         if ($dd.MediaType -match 'SSD') { $mediaType = 'SSD' }
     }
 }
 
-# Active network adapter (prefer one with default IPv4 route)
+# Active network adapter (prefer IPv4 default route, then IPv6 default route, then physical Up adapter)
 $netInfo = [ordered]@{
     name = 'None'
     description = 'No active adapter'
@@ -402,6 +457,9 @@ $netInfo = [ordered]@{
     dns_servers = @()
 }
 $route = Get-NetRoute -DestinationPrefix '0.0.0.0/0' -ErrorAction SilentlyContinue | Sort-Object RouteMetric, InterfaceMetric | Select-Object -First 1
+if (-not $route) {
+    $route = Get-NetRoute -DestinationPrefix '::/0' -ErrorAction SilentlyContinue | Sort-Object RouteMetric, InterfaceMetric | Select-Object -First 1
+}
 $adapter = $null
 if ($route) {
     $adapter = Get-NetAdapter -InterfaceIndex $route.InterfaceIndex -ErrorAction SilentlyContinue
@@ -410,7 +468,11 @@ if (-not $adapter) {
     $adapter = Get-NetAdapter -Physical -ErrorAction SilentlyContinue | Where-Object { $_.Status -eq 'Up' } | Select-Object -First 1
 }
 if ($adapter) {
-    $dns = @(Get-DnsClientServerAddress -InterfaceIndex $adapter.ifIndex -AddressFamily IPv4 -ErrorAction SilentlyContinue | Select-Object -ExpandProperty ServerAddresses)
+    $dns4 = @(Get-DnsClientServerAddress -InterfaceIndex $adapter.ifIndex -AddressFamily IPv4 -ErrorAction SilentlyContinue | Select-Object -ExpandProperty ServerAddresses | Where-Object { $_ })
+    $dns = $dns4
+    if ($dns.Count -eq 0) {
+        $dns = @(Get-DnsClientServerAddress -InterfaceIndex $adapter.ifIndex -AddressFamily IPv6 -ErrorAction SilentlyContinue | Select-Object -ExpandProperty ServerAddresses | Where-Object { $_ })
+    }
     $aType = 'Other'
     if ($adapter.PhysicalMediaType -match '802\.11|Wireless|Wi-Fi' -or $adapter.Name -match 'Wi-Fi|Wireless|WLAN' -or $adapter.InterfaceDescription -match 'Wi-Fi|Wireless|802\.11') {
         $aType = 'Wi-Fi'
@@ -423,28 +485,29 @@ if ($adapter) {
         interface_guid = [string]$adapter.InterfaceGuid
         interface_index = [int]$adapter.ifIndex
         adapter_type = $aType
-        link_speed = [string]$adapter.LinkSpeed
-        dns_servers = $dns
+        link_speed = if ($adapter.LinkSpeed) { [string]$adapter.LinkSpeed } else { 'N/A' }
+        dns_servers = @($dns)
     }
 }
 
 $bootTime = ''
 if ($os -and $os.LastBootUpTime) {
-    $bootTime = $os.LastBootUpTime.ToUniversalTime().ToString('o')
+    try { $bootTime = ([datetime]$os.LastBootUpTime).ToUniversalTime().ToString('o') } catch { $bootTime = '' }
 }
 
 $result = [ordered]@{
+    system_drive = "${sysLetter}:\"
     last_boot_time = $bootTime
     has_battery = ($batteries.Count -gt 0)
-    chassis_types = $chassisTypes
+    chassis_types = @($chassisTypes)
     cpu = [ordered]@{
-        name = [string]$cpu.Name
-        physical_cores = [int]$cpu.NumberOfCores
-        logical_threads = [int]$cpu.NumberOfLogicalProcessors
-        max_clock_mhz = [int]$cpu.MaxClockSpeed
+        name = if ($cpu -and $cpu.Name) { [string]$cpu.Name } else { '' }
+        physical_cores = if ($cpu -and $cpu.NumberOfCores) { [int]$cpu.NumberOfCores } else { 0 }
+        logical_threads = if ($cpu -and $cpu.NumberOfLogicalProcessors) { [int]$cpu.NumberOfLogicalProcessors } else { 0 }
+        max_clock_mhz = if ($cpu -and $cpu.MaxClockSpeed) { [int]$cpu.MaxClockSpeed } else { 0 }
     }
-    total_ram_bytes = [int64]$cs.TotalPhysicalMemory
-    gpus = $gpus
+    total_ram_bytes = if ($cs -and $cs.TotalPhysicalMemory) { [int64]$cs.TotalPhysicalMemory } else { 0L }
+    gpus = @($gpus)
     storage = [ordered]@{
         model = $storageModel
         media_type = $mediaType
@@ -457,8 +520,19 @@ $result = [ordered]@{
 $result | ConvertTo-Json -Depth 6 -Compress
 "#;
 
-    let raw = run_powershell(ps_script)?;
-    let v: Value = serde_json::from_str(&raw)
+    let raw = run_powershell_timeout(ps_script, Duration::from_secs(45))?;
+    parse_hardware_json(&raw, edition_name, display_version, build_number, ubr)
+}
+
+fn parse_hardware_json(
+    raw: &str,
+    edition_name: String,
+    display_version: String,
+    build_number: u32,
+    ubr: u32,
+) -> Result<HardwareProfile, String> {
+    let (edition_name, os_version) = normalize_os_identity(&edition_name, build_number);
+    let v: Value = serde_json::from_str(raw)
         .map_err(|e| format!("Failed to parse hardware detection JSON: {e}"))?;
 
     let has_battery = v["has_battery"].as_bool().unwrap_or(false);
@@ -482,17 +556,13 @@ $result | ConvertTo-Json -Depth 6 -Compress
     .to_string();
 
     let cpu = CpuInfo {
-        name: v["cpu"]["name"]
-            .as_str()
-            .unwrap_or("Unknown CPU")
-            .trim()
-            .to_string(),
+        name: non_empty_or(&v["cpu"]["name"], "Unknown CPU"),
         physical_cores: v["cpu"]["physical_cores"].as_u64().unwrap_or(0) as u32,
         logical_threads: v["cpu"]["logical_threads"].as_u64().unwrap_or(0) as u32,
         max_clock_mhz: v["cpu"]["max_clock_mhz"].as_u64().unwrap_or(0) as u32,
     };
 
-    let total_ram_bytes = v["total_ram_bytes"].as_f64().unwrap_or(0.0);
+    let total_ram_bytes = v["total_ram_bytes"].as_f64().unwrap_or(0.0).max(0.0);
     let total_gb = (total_ram_bytes / (1024.0 * 1024.0 * 1024.0) * 10.0).round() / 10.0;
     let rounded_gb = total_gb.round() as u32;
     let ram = RamInfo {
@@ -501,38 +571,45 @@ $result | ConvertTo-Json -Depth 6 -Compress
         tier: infer_ram_tier(rounded_gb),
     };
 
-    let mut gpus: Vec<GpuInfo> = v["gpus"]
-        .as_array()
-        .map(|arr| {
-            arr.iter()
-                .filter_map(|g| {
-                    let name = g["name"].as_str().unwrap_or("").trim().to_string();
-                    if name.is_empty() || is_virtual_display_adapter(&name) {
-                        return None;
-                    }
-                    let compat = g["compat"].as_str().unwrap_or("");
-                    let pnp_id = g["pnp_id"].as_str().unwrap_or("").to_string();
-                    let vendor = detect_gpu_vendor(&name, compat, &pnp_id);
-                    let vram_bytes = g["vram_bytes"].as_u64().unwrap_or(0);
-                    let vram_mb = vram_bytes / (1024 * 1024);
-                    let vram_gb = ((vram_mb as f64) / 1024.0 * 10.0).round() / 10.0;
-                    let is_discrete = infer_is_discrete(&name, &vendor, vram_mb);
-                    let active = g["active"].as_bool().unwrap_or(true);
-                    let driver_version = g["driver_version"].as_str().unwrap_or("").to_string();
-                    Some(GpuInfo {
-                        name,
-                        vendor,
-                        vram_mb,
-                        vram_gb,
-                        is_discrete,
-                        active,
-                        driver_version,
-                        pnp_id,
-                    })
-                })
-                .collect()
+    let gpu_items: Vec<&Value> = match &v["gpus"] {
+        Value::Array(arr) => arr.iter().collect(),
+        obj @ Value::Object(_) => vec![obj],
+        _ => vec![],
+    };
+
+    let mut gpus: Vec<GpuInfo> = gpu_items
+        .into_iter()
+        .filter_map(|g| {
+            let name = g["name"].as_str().unwrap_or("").trim().to_string();
+            if name.is_empty() || is_virtual_display_adapter(&name) {
+                return None;
+            }
+            let compat = g["compat"].as_str().unwrap_or("");
+            let pnp_id = g["pnp_id"].as_str().unwrap_or("").to_string();
+            let vendor = detect_gpu_vendor(&name, compat, &pnp_id);
+            let raw_vram_bytes = g["vram_bytes"].as_u64().unwrap_or(0);
+            let vram_bytes = if raw_vram_bytes > 256 * 1024 * 1024 * 1024 {
+                0
+            } else {
+                raw_vram_bytes
+            };
+            let vram_mb = vram_bytes / (1024 * 1024);
+            let vram_gb = ((vram_mb as f64) / 1024.0 * 10.0).round() / 10.0;
+            let is_discrete = infer_is_discrete(&name, &vendor, vram_mb);
+            let active = g["active"].as_bool().unwrap_or(true);
+            let driver_version = g["driver_version"].as_str().unwrap_or("").to_string();
+            Some(GpuInfo {
+                name,
+                vendor,
+                vram_mb,
+                vram_gb,
+                is_discrete,
+                active,
+                driver_version,
+                pnp_id,
+            })
         })
-        .unwrap_or_default();
+        .collect();
 
     // Sort dedicated GPUs first, then active GPUs first for clarity
     gpus.sort_by(|a, b| {
@@ -541,29 +618,27 @@ $result | ConvertTo-Json -Depth 6 -Compress
             .then_with(|| b.active.cmp(&a.active))
     });
 
-    let raw_media = v["storage"]["media_type"].as_str().unwrap_or("Unknown");
-    let raw_bus = v["storage"]["bus_type"].as_str().unwrap_or("Unknown");
-    let media_type = match (raw_media.to_lowercase().as_str(), raw_bus.to_lowercase().as_str()) {
-        ("ssd", "nvme") => "NVMe SSD",
-        ("ssd", "sata") => "SATA SSD",
-        ("ssd", _) => "SSD",
-        ("hdd", _) => "HDD",
-        (_, "nvme") => "NVMe SSD",
+    let raw_media = non_empty_or(&v["storage"]["media_type"], "Unknown");
+    let raw_bus = non_empty_or(&v["storage"]["bus_type"], "Unknown");
+    let media_norm = raw_media.to_lowercase();
+    let bus_norm = raw_bus.to_lowercase();
+    let media_type = match (media_norm.as_str(), bus_norm.as_str()) {
+        ("ssd" | "4", "nvme" | "17") => "NVMe SSD",
+        ("ssd" | "4", "sata" | "11") => "SATA SSD",
+        ("ssd" | "4", _) => "SSD",
+        ("hdd" | "3", _) => "HDD",
+        (_, "nvme" | "17") => "NVMe SSD",
         _ => "Unknown",
     }
     .to_string();
-    let size_bytes = v["storage"]["size_bytes"].as_f64().unwrap_or(0.0);
+    let size_bytes = v["storage"]["size_bytes"].as_f64().unwrap_or(0.0).max(0.0);
     let size_gb = (size_bytes / (1000.0 * 1000.0 * 1000.0) * 10.0).round() / 10.0;
 
     let storage = StorageInfo {
-        system_drive: "C:\\".to_string(),
-        model: v["storage"]["model"]
-            .as_str()
-            .unwrap_or("Unknown")
-            .trim()
-            .to_string(),
+        system_drive: non_empty_or(&v["system_drive"], "C:\\"),
+        model: non_empty_or(&v["storage"]["model"], "Unknown"),
         media_type,
-        bus_type: raw_bus.to_string(),
+        bus_type: raw_bus,
         size_gb,
     };
 
@@ -571,30 +646,21 @@ $result | ConvertTo-Json -Depth 6 -Compress
         .as_array()
         .map(|arr| {
             arr.iter()
-                .filter_map(|x| x.as_str().map(|s| s.to_string()))
+                .filter_map(|x| x.as_str().map(str::trim).filter(|s| !s.is_empty()).map(str::to_string))
                 .collect()
         })
         .unwrap_or_default();
 
     let network = NetworkAdapterInfo {
-        name: v["network"]["name"].as_str().unwrap_or("None").to_string(),
-        description: v["network"]["description"]
-            .as_str()
-            .unwrap_or("")
-            .to_string(),
+        name: non_empty_or(&v["network"]["name"], "None"),
+        description: non_empty_or(&v["network"]["description"], "No active adapter"),
         interface_guid: v["network"]["interface_guid"]
             .as_str()
             .unwrap_or("")
             .to_string(),
         interface_index: v["network"]["interface_index"].as_u64().unwrap_or(0) as u32,
-        adapter_type: v["network"]["adapter_type"]
-            .as_str()
-            .unwrap_or("Other")
-            .to_string(),
-        link_speed: v["network"]["link_speed"]
-            .as_str()
-            .unwrap_or("N/A")
-            .to_string(),
+        adapter_type: non_empty_or(&v["network"]["adapter_type"], "Other"),
+        link_speed: non_empty_or(&v["network"]["link_speed"], "N/A"),
         dns_servers,
     };
 
@@ -660,6 +726,104 @@ mod tests {
             detect_gpu_vendor("Generic Display", "Some Vendor", ""),
             "Unknown"
         );
+    }
+
+    #[test]
+    fn parse_win10_igpu_laptop_fixture() {
+        let raw = r#"{
+            "last_boot_time": "2026-12-20T09:00:00Z",
+            "has_battery": true,
+            "chassis_types": [10],
+            "cpu": {"name": "Intel(R) Core(TM) i5-1135G7", "physical_cores": 4, "logical_threads": 8, "max_clock_mhz": 2400},
+            "total_ram_bytes": 8589934592,
+            "gpus": [
+                {"name": "Intel(R) Iris(R) Xe Graphics", "compat": "Intel Corporation", "vram_bytes": 134217728, "driver_version": "31.0.101.4502", "pnp_id": "PCI\\VEN_8086&DEV_9A49", "active": true},
+                {"name": "Parsec Virtual Display Adapter", "compat": "Parsec", "vram_bytes": 0, "driver_version": "1.0", "pnp_id": "ROOT\\DISPLAY", "active": true}
+            ],
+            "storage": {"model": "Samsung SSD 980", "media_type": "4", "bus_type": "17", "size_bytes": 512110190592},
+            "network": {"name": "Wi-Fi", "description": "Intel(R) Wi-Fi 6 AX201", "interface_guid": "{1111}", "interface_index": 7, "adapter_type": "Wi-Fi", "link_speed": "866.7 Mbps", "dns_servers": ["192.168.1.1"]}
+        }"#;
+
+        let p = parse_hardware_json(raw, "Windows 10 Home".into(), "22H2".into(), 19045, 5000)
+            .expect("Win10 iGPU laptop fixture should parse");
+        assert_eq!(p.os.version, "10");
+        assert_eq!(p.os.edition_name, "Windows 10 Home");
+        assert_eq!(p.form_factor, "Laptop");
+        assert!(p.has_battery);
+        assert_eq!(p.ram.tier, "<=8GB");
+        assert_eq!(p.gpus.len(), 1);
+        assert_eq!(p.gpus[0].vendor, "Intel");
+        assert!(!p.gpus[0].is_discrete);
+        assert_eq!(p.storage.media_type, "NVMe SSD");
+    }
+
+    #[test]
+    fn parse_amd_desktop_multi_gpu_fixture() {
+        let raw = r#"{
+            "last_boot_time": "2026-12-21T08:00:00Z",
+            "has_battery": false,
+            "chassis_types": [3],
+            "cpu": {"name": "AMD Ryzen 7 7800X3D", "physical_cores": 8, "logical_threads": 16, "max_clock_mhz": 4200},
+            "total_ram_bytes": 34359738368,
+            "gpus": [
+                {"name": "AMD Radeon(TM) Graphics", "compat": "Advanced Micro Devices, Inc.", "vram_bytes": 536870912, "driver_version": "32.0.1", "pnp_id": "PCI\\VEN_1002&DEV_164E", "active": true},
+                {"name": "AMD Radeon RX 7800 XT", "compat": "Advanced Micro Devices, Inc.", "vram_bytes": 17179869184, "driver_version": "32.0.1", "pnp_id": "PCI\\VEN_1002&DEV_747E", "active": true}
+            ],
+            "storage": {"model": "WD_BLACK SN850X", "media_type": "SSD", "bus_type": "NVMe", "size_bytes": 2000398934016},
+            "network": {"name": "Ethernet", "description": "Realtek Gaming 2.5GbE", "interface_guid": "{2222}", "interface_index": 3, "adapter_type": "Ethernet", "link_speed": "2.5 Gbps", "dns_servers": ["1.1.1.1"]}
+        }"#;
+
+        let p = parse_hardware_json(raw, "Windows 10 Pro".into(), "24H2".into(), 26100, 100)
+            .expect("AMD desktop fixture should parse");
+        assert_eq!(p.os.version, "11");
+        assert_eq!(p.os.edition_name, "Windows 11 Pro");
+        assert_eq!(p.form_factor, "Desktop");
+        assert!(!p.has_battery);
+        assert_eq!(p.ram.tier, ">=32GB");
+        assert_eq!(p.gpus.len(), 2);
+        // Discrete GPU must sort first
+        assert_eq!(p.gpus[0].name, "AMD Radeon RX 7800 XT");
+        assert_eq!(p.gpus[0].vendor, "AMD");
+        assert!(p.gpus[0].is_discrete);
+        assert_eq!(p.gpus[0].vram_gb, 16.0);
+        assert!(!p.gpus[1].is_discrete);
+    }
+
+    #[test]
+    fn parse_missing_wmi_fields_and_disconnected_nic_fixture() {
+        let raw = r#"{
+            "last_boot_time": null,
+            "has_battery": false,
+            "chassis_types": null,
+            "cpu": {"name": "   ", "physical_cores": null, "logical_threads": null, "max_clock_mhz": null},
+            "total_ram_bytes": -1,
+            "gpus": [],
+            "storage": {"model": "", "media_type": "", "bus_type": "", "size_bytes": -50},
+            "network": {"name": "", "description": "", "interface_guid": "", "interface_index": 0, "adapter_type": "", "link_speed": "", "dns_servers": ["", null]}
+        }"#;
+
+        let p = parse_hardware_json(raw, "".into(), "".into(), 19045, 0)
+            .expect("missing WMI fields should not panic");
+        assert_eq!(p.os.edition_name, "Windows");
+        assert_eq!(p.form_factor, "Desktop");
+        assert_eq!(p.cpu.name, "Unknown CPU");
+        assert_eq!(p.ram.total_gb, 0.0);
+        assert_eq!(p.storage.model, "Unknown");
+        assert_eq!(p.storage.size_gb, 0.0);
+        assert_eq!(p.network.name, "None");
+        assert_eq!(p.network.link_speed, "N/A");
+        assert!(p.network.dns_servers.is_empty());
+    }
+
+    #[test]
+    fn infer_is_discrete_handles_intel_arc_and_amd_apus() {
+        assert!(infer_is_discrete("Intel(R) Arc(TM) A770 Graphics", "Intel", 16384));
+        assert!(!infer_is_discrete("Intel(R) Arc(TM) Graphics", "Intel", 4096));
+        assert!(!infer_is_discrete("AMD Radeon(TM) 780M", "AMD", 4096));
+        assert!(!infer_is_discrete("AMD Radeon(TM) Vega 11 Graphics", "AMD", 4096));
+        assert!(!infer_is_discrete("AMD Radeon(TM) Graphics", "AMD", 4096));
+        assert!(infer_is_discrete("AMD Radeon RX 7600", "AMD", 8192));
+        assert!(infer_is_discrete("NVIDIA GeForce RTX 4060", "NVIDIA", 8192));
     }
 
     #[test]

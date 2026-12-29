@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import {
   Cable,
   Gauge,
@@ -39,6 +39,25 @@ export function NetworkView({ elevation, dryRun, onNotify }: NetworkViewProps) {
   const [benchmarking, setBenchmarking] = useState(false);
   const [busy, setBusy] = useState(false);
 
+  const mountedRef = useRef(true);
+  const selectedAliasRef = useRef("");
+  const loadSeqRef = useRef(0);
+  const nicSeqRef = useRef(0);
+  const benchSeqRef = useRef(0);
+  const busyInFlightRef = useRef(false);
+  const benchInFlightRef = useRef(false);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    selectedAliasRef.current = selectedAlias;
+  }, [selectedAlias]);
+
   const effectiveDryRun =
     dryRun || (elevation !== null && !elevation.is_elevated);
 
@@ -46,19 +65,30 @@ export function NetworkView({ elevation, dryRun, onNotify }: NetworkViewProps) {
     adapters.find((a) => a.name === selectedAlias) ?? adapters[0] ?? null;
 
   const loadNicProps = useCallback(async (alias: string) => {
-    const props = await listNicProperties(alias).catch(() => []);
-    setNicProps(props);
+    const seq = ++nicSeqRef.current;
+    try {
+      const props = await listNicProperties(alias);
+      if (!mountedRef.current || seq !== nicSeqRef.current) return;
+      if (selectedAliasRef.current && selectedAliasRef.current !== alias) return;
+      setNicProps(props);
+    } catch {
+      if (!mountedRef.current || seq !== nicSeqRef.current) return;
+      setNicProps([]);
+    }
   }, []);
 
   const loadAdapters = useCallback(async () => {
+    const seq = ++loadSeqRef.current;
     setLoading(true);
     try {
       const list = await listActiveAdapters();
+      if (!mountedRef.current || seq !== loadSeqRef.current) return;
       setAdapters(list);
       const chosen =
-        list.find((a) => a.name === selectedAlias)?.name ??
+        list.find((a) => a.name === selectedAliasRef.current)?.name ??
         list[0]?.name ??
         "";
+      selectedAliasRef.current = chosen;
       setSelectedAlias(chosen);
       if (chosen) {
         await loadNicProps(chosen);
@@ -66,32 +96,50 @@ export function NetworkView({ elevation, dryRun, onNotify }: NetworkViewProps) {
         setNicProps([]);
       }
     } catch (err) {
+      if (!mountedRef.current || seq !== loadSeqRef.current) return;
       onNotify({
         tone: "error",
         text: err instanceof Error ? err.message : String(err),
       });
     } finally {
-      setLoading(false);
+      if (mountedRef.current && seq === loadSeqRef.current) {
+        setLoading(false);
+      }
     }
-  }, [onNotify, selectedAlias, loadNicProps]);
+  }, [onNotify, loadNicProps]);
 
   useEffect(() => {
     void loadAdapters();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+  }, [loadAdapters]);
 
   const handleAdapterChange = (alias: string) => {
+    selectedAliasRef.current = alias;
     setSelectedAlias(alias);
     setDnsRows([]);
     setDnsPreviewLog(null);
+    setNicProps([]);
+    benchSeqRef.current += 1;
+    setBenchmarking(false);
+    benchInFlightRef.current = false;
     void loadNicProps(alias);
   };
 
   const handleBenchmark = async () => {
+    if (benchInFlightRef.current) return;
+    benchInFlightRef.current = true;
+    const seq = ++benchSeqRef.current;
+    const targetAlias = adapter?.name ?? "";
     setBenchmarking(true);
     setDnsPreviewLog(null);
     try {
       const rows = await benchmarkDns(adapter?.ipv4_dns ?? []);
+      if (
+        !mountedRef.current ||
+        seq !== benchSeqRef.current ||
+        (targetAlias && selectedAliasRef.current !== targetAlias)
+      ) {
+        return;
+      }
       setDnsRows(rows);
       const fastest = rows.find((r) => r.is_fastest);
       if (fastest && fastest.avg_ms !== null) {
@@ -101,17 +149,22 @@ export function NetworkView({ elevation, dryRun, onNotify }: NetworkViewProps) {
         });
       }
     } catch (err) {
+      if (!mountedRef.current || seq !== benchSeqRef.current) return;
       onNotify({
         tone: "error",
         text: err instanceof Error ? err.message : String(err),
       });
     } finally {
-      setBenchmarking(false);
+      if (seq === benchSeqRef.current) {
+        benchInFlightRef.current = false;
+        if (mountedRef.current) setBenchmarking(false);
+      }
     }
   };
 
   const handleApplyDns = async (row: DnsBenchmarkRow) => {
-    if (!adapter) return;
+    if (!adapter || busyInFlightRef.current) return;
+    busyInFlightRef.current = true;
     setBusy(true);
     try {
       const servers = row.secondary
@@ -123,6 +176,7 @@ export function NetworkView({ elevation, dryRun, onNotify }: NetworkViewProps) {
         false,
         effectiveDryRun
       );
+      if (!mountedRef.current) return;
       if (res.dry_run) {
         setDnsPreviewLog((prev) => [
           res.message,
@@ -133,20 +187,24 @@ export function NetworkView({ elevation, dryRun, onNotify }: NetworkViewProps) {
         await loadAdapters();
       }
     } catch (err) {
+      if (!mountedRef.current) return;
       onNotify({
         tone: "error",
         text: err instanceof Error ? err.message : String(err),
       });
     } finally {
-      setBusy(false);
+      busyInFlightRef.current = false;
+      if (mountedRef.current) setBusy(false);
     }
   };
 
   const handleResetDhcp = async () => {
-    if (!adapter) return;
+    if (!adapter || busyInFlightRef.current) return;
+    busyInFlightRef.current = true;
     setBusy(true);
     try {
       const res = await applyDnsServers(adapter.name, [], true, effectiveDryRun);
+      if (!mountedRef.current) return;
       if (res.dry_run) {
         setDnsPreviewLog((prev) => [
           res.message,
@@ -157,19 +215,24 @@ export function NetworkView({ elevation, dryRun, onNotify }: NetworkViewProps) {
         await loadAdapters();
       }
     } catch (err) {
+      if (!mountedRef.current) return;
       onNotify({
         tone: "error",
         text: err instanceof Error ? err.message : String(err),
       });
     } finally {
-      setBusy(false);
+      busyInFlightRef.current = false;
+      if (mountedRef.current) setBusy(false);
     }
   };
 
   const handleFlushDns = async () => {
+    if (busyInFlightRef.current) return;
+    busyInFlightRef.current = true;
     setBusy(true);
     try {
       const res = await flushDnsCache(effectiveDryRun);
+      if (!mountedRef.current) return;
       if (res.dry_run) {
         setDnsPreviewLog((prev) => [res.message, ...(prev ?? []).slice(0, 4)]);
       } else {
@@ -179,17 +242,22 @@ export function NetworkView({ elevation, dryRun, onNotify }: NetworkViewProps) {
         });
       }
     } catch (err) {
+      if (!mountedRef.current) return;
       onNotify({
         tone: "error",
         text: err instanceof Error ? err.message : String(err),
       });
     } finally {
-      setBusy(false);
+      busyInFlightRef.current = false;
+      if (mountedRef.current) setBusy(false);
     }
   };
 
   const handleNicChange = async (prop: NicPropertyInfo, newVal: string) => {
-    if (!adapter || newVal === prop.current_value) return;
+    if (!adapter || newVal === prop.current_value || busyInFlightRef.current) {
+      return;
+    }
+    busyInFlightRef.current = true;
     setBusy(true);
     try {
       const res = await setNicProperty(
@@ -198,6 +266,7 @@ export function NetworkView({ elevation, dryRun, onNotify }: NetworkViewProps) {
         newVal,
         effectiveDryRun
       );
+      if (!mountedRef.current) return;
       if (res.dry_run) {
         setDnsPreviewLog((prev) => [
           res.message,
@@ -208,12 +277,14 @@ export function NetworkView({ elevation, dryRun, onNotify }: NetworkViewProps) {
         await loadNicProps(adapter.name);
       }
     } catch (err) {
+      if (!mountedRef.current) return;
       onNotify({
         tone: "error",
         text: err instanceof Error ? err.message : String(err),
       });
     } finally {
-      setBusy(false);
+      busyInFlightRef.current = false;
+      if (mountedRef.current) setBusy(false);
     }
   };
 
@@ -519,7 +590,7 @@ export function NetworkView({ elevation, dryRun, onNotify }: NetworkViewProps) {
                           onChange={(e) =>
                             void handleNicChange(prop, e.target.value)
                           }
-                          className="h-8 px-2.5 rounded-[4px] border border-white/[0.12] bg-[#1A2122] text-[13px] text-[#F1F5F4] cursor-pointer shrink-0"
+                          className="h-8 px-2.5 rounded-[4px] border border-white/[0.12] bg-[#1A2122] text-[13px] text-[#F1F5F4] cursor-pointer shrink-0 max-w-[220px]"
                         >
                           {prop.valid_display_values.map((val) => (
                             <option key={val} value={val}>

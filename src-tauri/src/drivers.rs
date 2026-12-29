@@ -1,10 +1,11 @@
 use std::collections::{HashMap, HashSet};
+use std::time::Duration;
 
 use chrono::{NaiveDate, Utc};
 use serde::{Deserialize, Serialize};
 
 use crate::elevation::check_elevation;
-use crate::process::run_powershell;
+use crate::process::{ps_escape, run_powershell_timeout};
 use crate::safety::{
     capture_snapshot, create_restore_point, get_last_boot_time, save_pending_verification,
     PendingVerification,
@@ -78,10 +79,6 @@ pub struct DriverInstallReport {
     pub restore_point_seq: Option<u32>,
     pub reboot_required: bool,
     pub entries: Vec<DriverInstallEntry>,
-}
-
-fn ps_escape(s: &str) -> String {
-    s.replace('\'', "''")
 }
 
 fn is_valid_update_id(id: &str) -> bool {
@@ -315,13 +312,35 @@ fn match_score(local: &DriverInventoryItem, pending: &PendingDriverUpdate) -> u3
     if !class_compatible {
         return 0;
     }
-    let vendor_match = (!prov_norm.is_empty()
-        && !mfg_norm.is_empty()
-        && (prov_norm.contains(&mfg_norm)
-            || mfg_norm.contains(&prov_norm)
-            || prov_norm.split_whitespace().next() == mfg_norm.split_whitespace().next()))
-        || (!prov_norm.is_empty()
-            && title_norm.contains(prov_norm.split_whitespace().next().unwrap_or("")));
+    let canonical_vendor = |s: &str| -> Option<&'static str> {
+        let l = s.to_lowercase();
+        if l.contains("advanced micro devices") || l.split(|c: char| !c.is_ascii_alphanumeric()).any(|t| t == "amd") || l.contains("radeon") || l.contains("ati ") {
+            Some("amd")
+        } else if l.contains("nvidia") || l.contains("geforce") {
+            Some("nvidia")
+        } else if l.contains("intel") {
+            Some("intel")
+        } else if l.contains("realtek") {
+            Some("realtek")
+        } else {
+            None
+        }
+    };
+
+    let prov_vendor = canonical_vendor(&local.provider).or_else(|| canonical_vendor(&local.device_name));
+    let mfg_vendor = canonical_vendor(&pending.driver_manufacturer).or_else(|| canonical_vendor(&pending.title));
+
+    let vendor_match = if let (Some(pv), Some(mv)) = (prov_vendor, mfg_vendor) {
+        pv == mv
+    } else {
+        (!prov_norm.is_empty()
+            && !mfg_norm.is_empty()
+            && (prov_norm.contains(&mfg_norm)
+                || mfg_norm.contains(&prov_norm)
+                || prov_norm.split_whitespace().next() == mfg_norm.split_whitespace().next()))
+            || (!prov_norm.is_empty()
+                && title_norm.contains(prov_norm.split_whitespace().next().unwrap_or("")))
+    };
 
     if !vendor_match {
         return 0;
@@ -395,7 +414,7 @@ pub fn cross_match_drivers_at(
             }
         }
     }
-    candidates.sort_by(|a, b| b.0.cmp(&a.0));
+    candidates.sort_by_key(|a| std::cmp::Reverse(a.0));
 
     let mut matched_drivers = HashSet::new();
     let mut matched_updates = HashSet::new();
@@ -429,8 +448,9 @@ pub fn cross_match_drivers_at(
 pub fn scan_drivers() -> Result<DriverScanResult, String> {
     let script = r#"$ErrorActionPreference = 'SilentlyContinue'
 $cs = Get-CimInstance Win32_ComputerSystem
-$manufacturer = [string]$cs.Manufacturer
-$model = [string]$cs.Model
+$manufacturer = if ($cs -and $cs.Manufacturer) { [string]$cs.Manufacturer } else { 'Unknown' }
+$model = if ($cs -and $cs.Model) { [string]$cs.Model } else { '' }
+$inv = [System.Globalization.CultureInfo]::InvariantCulture
 
 $items = @()
 $seen = @{}
@@ -452,7 +472,9 @@ foreach ($d in $signed) {
     if ($seen.ContainsKey($key)) { continue }
     $seen[$key] = $true
     $dt = ''
-    if ($d.DriverDate) { $dt = ([datetime]$d.DriverDate).ToString('yyyy-MM-dd') }
+    if ($d.DriverDate) {
+        try { $dt = ([datetime]$d.DriverDate).ToString('yyyy-MM-dd', $inv) } catch { $dt = '' }
+    }
     $cat = switch ($d.DeviceClass) {
         'DISPLAY' { 'Graphics' }
         'NET' { 'Network' }
@@ -472,15 +494,22 @@ foreach ($d in $signed) {
 
 # Include inactive / Eco-mode GPUs from Display registry class
 $displayClassPath = 'HKLM:\SYSTEM\CurrentControlSet\Control\Class\{4d36e968-e325-11ce-bfc1-08002be10318}'
-Get-ChildItem -Path $displayClassPath | Where-Object { $_.PSChildName -match '^\d{4}$' } | ForEach-Object {
-    $p = Get-ItemProperty -Path $_.PSPath
+Get-ChildItem -Path $displayClassPath -ErrorAction SilentlyContinue | Where-Object { $_.PSChildName -match '^\d{4}$' } | ForEach-Object {
+    $p = Get-ItemProperty -Path $_.PSPath -ErrorAction SilentlyContinue
     if ($p -and $p.DriverDesc -and ($p.DriverDesc -notmatch 'Microsoft Basic|Virtual|Parsec|Indirect')) {
         $key = "display|$($p.DriverDesc)".ToLower()
         if (-not $seen.ContainsKey($key)) {
             $seen[$key] = $true
             $dt = ''
             if ($p.DriverDate) {
-                try { $dt = ([datetime]::Parse($p.DriverDate)).ToString('yyyy-MM-dd') } catch { $dt = [string]$p.DriverDate }
+                $rawDate = [string]$p.DriverDate
+                $parsed = [datetime]::MinValue
+                $formats = [string[]]@('M-d-yyyy','MM-dd-yyyy','M/d/yyyy','MM/dd/yyyy','yyyy-MM-dd')
+                if ([datetime]::TryParseExact($rawDate, $formats, $inv, [System.Globalization.DateTimeStyles]::None, [ref]$parsed)) {
+                    $dt = $parsed.ToString('yyyy-MM-dd', $inv)
+                } else {
+                    try { $dt = ([datetime]::Parse($rawDate, $inv)).ToString('yyyy-MM-dd', $inv) } catch { $dt = $rawDate }
+                }
             }
             $items += [ordered]@{
                 category = 'Graphics'
@@ -497,44 +526,65 @@ Get-ChildItem -Path $displayClassPath | Where-Object { $_.PSChildName -match '^\
 [ordered]@{
     manufacturer = $manufacturer
     model = $model
-    drivers = $items
+    drivers = @($items)
 } | ConvertTo-Json -Depth 5 -Compress"#;
 
-    let raw = run_powershell(script)?;
+    let raw = run_powershell_timeout(script, Duration::from_secs(60))?;
+    parse_driver_scan_json(&raw, Utc::now().date_naive())
+}
+
+fn contains_word(haystack: &str, needle: &str) -> bool {
+    haystack
+        .split(|c: char| !c.is_ascii_alphanumeric())
+        .any(|tok| tok == needle)
+}
+
+fn parse_driver_scan_json(raw: &str, today: NaiveDate) -> Result<DriverScanResult, String> {
     let v: serde_json::Value =
-        serde_json::from_str(&raw).map_err(|e| format!("Failed to parse driver scan JSON: {e}"))?;
+        serde_json::from_str(raw).map_err(|e| format!("Failed to parse driver scan JSON: {e}"))?;
 
-    let manufacturer = v["manufacturer"].as_str().unwrap_or("Unknown").to_string();
-    let model = v["model"].as_str().unwrap_or("").to_string();
-    let today = Utc::now().date_naive();
+    let manufacturer = v["manufacturer"]
+        .as_str()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("Unknown")
+        .to_string();
+    let model = v["model"].as_str().unwrap_or("").trim().to_string();
 
-    let mut drivers: Vec<DriverInventoryItem> = v["drivers"]
-        .as_array()
-        .map(|arr| {
-            arr.iter()
-                .map(|d| {
-                    let driver_date = d["driver_date"].as_str().unwrap_or("").to_string();
-                    let provider = d["provider"].as_str().unwrap_or("Unknown").to_string();
-                    let age_label = format_age_label(&driver_date, &provider);
-                    let mut item = DriverInventoryItem {
-                        category: d["category"].as_str().unwrap_or("System").to_string(),
-                        device_name: d["device_name"].as_str().unwrap_or("").to_string(),
-                        provider,
-                        version: d["version"].as_str().unwrap_or("").to_string(),
-                        driver_date,
-                        age_label,
-                        active: d["active"].as_bool().unwrap_or(true),
-                        status: "up_to_date".to_string(),
-                        available_update: None,
-                    };
-                    if is_aging_driver(&item, today) {
-                        item.status = "aging".to_string();
-                    }
-                    item
-                })
-                .collect()
+    let raw_drivers: Vec<&serde_json::Value> = match &v["drivers"] {
+        serde_json::Value::Array(arr) => arr.iter().collect(),
+        obj @ serde_json::Value::Object(_) => vec![obj],
+        _ => vec![],
+    };
+
+    let mut drivers: Vec<DriverInventoryItem> = raw_drivers
+        .into_iter()
+        .map(|d| {
+            let driver_date = d["driver_date"].as_str().unwrap_or("").to_string();
+            let provider = d["provider"]
+                .as_str()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or("Unknown")
+                .to_string();
+            let age_label = format_age_label(&driver_date, &provider);
+            let mut item = DriverInventoryItem {
+                category: d["category"].as_str().unwrap_or("System").to_string(),
+                device_name: d["device_name"].as_str().unwrap_or("").to_string(),
+                provider,
+                version: d["version"].as_str().unwrap_or("").to_string(),
+                driver_date,
+                age_label,
+                active: d["active"].as_bool().unwrap_or(true),
+                status: "up_to_date".to_string(),
+                available_update: None,
+            };
+            if is_aging_driver(&item, today) {
+                item.status = "aging".to_string();
+            }
+            item
         })
-        .unwrap_or_default();
+        .collect();
 
     sort_drivers(&mut drivers);
     drivers.truncate(16);
@@ -561,7 +611,7 @@ Get-ChildItem -Path $displayClassPath | Where-Object { $_.PSChildName -match '^\
             url: "https://www.intel.com/content/www/us/en/support/detect.html".to_string(),
         });
     }
-    if combined.contains("amd") || combined.contains("radeon") {
+    if contains_word(&combined, "amd") || combined.contains("radeon") {
         official_links.push(OfficialPortalLink {
             label: "AMD Drivers".to_string(),
             note: "Official Adrenalin graphics and chipset downloads".to_string(),
@@ -584,13 +634,16 @@ Get-ChildItem -Path $displayClassPath | Where-Object { $_.PSChildName -match '^\
 /// Does not mutate registered update services, so it runs safely in standard and elevated modes.
 pub fn check_pending_driver_updates() -> Result<Vec<PendingDriverUpdate>, String> {
     let script = r#"$ErrorActionPreference = 'Stop'
+$inv = [System.Globalization.CultureInfo]::InvariantCulture
 $session = New-Object -ComObject Microsoft.Update.Session
 $searcher = $session.CreateUpdateSearcher()
 $res = $searcher.Search("IsInstalled=0 and Type='Driver'")
 $list = @()
 foreach ($u in $res.Updates) {
     $dt = ''
-    if ($u.DriverVerDate) { $dt = ([datetime]$u.DriverVerDate).ToString('yyyy-MM-dd') }
+    if ($u.DriverVerDate) {
+        try { $dt = ([datetime]$u.DriverVerDate).ToString('yyyy-MM-dd', $inv) } catch { $dt = '' }
+    }
     $sizeBytes = 0L
     if ($u.MaxDownloadSize) {
         try { $sizeBytes = [int64][double]$u.MaxDownloadSize } catch { $sizeBytes = 0L }
@@ -602,7 +655,7 @@ foreach ($u in $res.Updates) {
         }
     } catch {}
     $list += [ordered]@{
-        update_id = [string]$u.Identity.UpdateID
+        update_id = if ($u.Identity) { [string]$u.Identity.UpdateID } else { '' }
         title = [string]$u.Title
         driver_model = [string]$u.DriverModel
         driver_manufacturer = [string]$u.DriverManufacturer
@@ -615,12 +668,17 @@ foreach ($u in $res.Updates) {
 }
 $list | ConvertTo-Json -Depth 4 -Compress"#;
 
-    let raw = run_powershell(script)?;
-    if raw.is_empty() || raw == "null" {
+    let raw = run_powershell_timeout(script, Duration::from_secs(90))?;
+    parse_pending_updates_json(&raw)
+}
+
+fn parse_pending_updates_json(raw: &str) -> Result<Vec<PendingDriverUpdate>, String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed == "null" {
         return Ok(vec![]);
     }
-    let val: serde_json::Value =
-        serde_json::from_str(&raw).map_err(|e| format!("Failed to parse WU driver output: {e}"))?;
+    let val: serde_json::Value = serde_json::from_str(trimmed)
+        .map_err(|e| format!("Failed to parse WU driver output: {e}"))?;
     let arr = match val {
         serde_json::Value::Array(a) => a,
         obj @ serde_json::Value::Object(_) => vec![obj],
@@ -898,7 +956,7 @@ if ($dlColl.Count -gt 0) {{
 $out | ConvertTo-Json -Depth 5 -Compress"#
     );
 
-    let raw = run_powershell(&script)?;
+    let raw = run_powershell_timeout(&script, Duration::from_secs(600))?;
     let val: serde_json::Value = if raw.is_empty() || raw == "null" {
         serde_json::Value::Array(vec![])
     } else {
@@ -1145,6 +1203,52 @@ mod tests {
 
         // Invalid update ID must be rejected
         assert!(install_driver_updates(vec!["bad'; rm -rf".to_string()], true).is_err());
+    }
+
+    #[test]
+    fn amd_advanced_micro_devices_manufacturer_matches_correctly() {
+        let today = NaiveDate::from_ymd_opt(2026, 12, 29).unwrap();
+        let mut drivers = vec![sample_driver(
+            "Graphics",
+            "AMD Radeon RX 7800 XT",
+            "Advanced Micro Devices, Inc.",
+            "2025-10-01",
+        )];
+        let pending = vec![PendingDriverUpdate {
+            update_id: "44444444-4444-4444-4444-444444444444".to_string(),
+            title: "Advanced Micro Devices, Inc. - Display - 32.0.12000.1".to_string(),
+            driver_model: "AMD Radeon RX 7800 XT".to_string(),
+            driver_manufacturer: "Advanced Micro Devices, Inc.".to_string(),
+            driver_class: "Display".to_string(),
+            driver_ver_date: "2026-11-01".to_string(),
+            max_download_size_bytes: 400_000_000,
+            is_downloaded: false,
+            reboot_required: true,
+        }];
+        let unmatched = cross_match_drivers_at(&mut drivers, &pending, today);
+        assert!(unmatched.is_empty());
+        assert_eq!(drivers[0].status, "update_available");
+
+        // Also ensure word-boundary AMD link detection does not false-match "RAMDisk"
+        assert!(!contains_word("softperfect ramdisk", "amd"));
+        assert!(contains_word("amd radeon rx 7800 xt", "amd"));
+    }
+
+    #[test]
+    fn pending_updates_and_driver_scan_handle_empty_and_missing_fields() {
+        assert!(parse_pending_updates_json("").unwrap().is_empty());
+        assert!(parse_pending_updates_json("null").unwrap().is_empty());
+
+        let today = NaiveDate::from_ymd_opt(2026, 12, 29).unwrap();
+        let scan = parse_driver_scan_json(
+            r#"{"manufacturer":"","model":null,"drivers":{"category":"Graphics","device_name":"SoftPerfect RAMDisk","provider":"","version":"1.0","driver_date":"","active":true}}"#,
+            today,
+        )
+        .unwrap();
+        assert_eq!(scan.manufacturer, "Unknown");
+        assert_eq!(scan.drivers.len(), 1);
+        assert_eq!(scan.drivers[0].provider, "Unknown");
+        assert!(scan.official_links.is_empty());
     }
 
     #[test]

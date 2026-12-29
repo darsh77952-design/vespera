@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { Check, HardDrive, RefreshCw, ShieldCheck, Trash2 } from "lucide-react";
 import {
   cleanCaches,
@@ -49,23 +49,41 @@ export function MaintenanceView({
   const [scanningApps, setScanningApps] = useState(false);
   const [wingetPreviewLog, setWingetPreviewLog] = useState<string[] | null>(null);
 
+  const mountedRef = useRef(true);
+  const cacheSeqRef = useRef(0);
+  const wingetSeqRef = useRef(0);
+  const toolInFlightRef = useRef(false);
+  const wingetInFlightRef = useRef(false);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+
   const isUnElevated = elevation !== null && !elevation.is_elevated;
   const effectiveDryRun = dryRun || isUnElevated;
   const osDriveIsSsd =
     hardware?.storage.media_type.toLowerCase().includes("ssd") ?? false;
 
   const refreshCaches = useCallback(async () => {
+    const seq = ++cacheSeqRef.current;
     setLoadingCaches(true);
     try {
       const list = await scanCaches();
+      if (!mountedRef.current || seq !== cacheSeqRef.current) return;
       setCaches(list);
     } catch (err) {
+      if (!mountedRef.current || seq !== cacheSeqRef.current) return;
       onNotify({
         tone: "error",
         text: err instanceof Error ? err.message : String(err),
       });
     } finally {
-      setLoadingCaches(false);
+      if (mountedRef.current && seq === cacheSeqRef.current) {
+        setLoadingCaches(false);
+      }
     }
   }, [onNotify]);
 
@@ -79,52 +97,70 @@ export function MaintenanceView({
     );
   };
 
+  const activeSelectedCaches = selectedCaches.filter((id) =>
+    caches.some((c) => c.id === id)
+  );
+
   const handleCleanCaches = async () => {
+    if (toolInFlightRef.current || activeSelectedCaches.length === 0) return;
+    toolInFlightRef.current = true;
     setToolBusy("clean");
     try {
-      const res = await cleanCaches(selectedCaches, effectiveDryRun);
+      const res = await cleanCaches(activeSelectedCaches, effectiveDryRun);
+      if (!mountedRef.current) return;
       setCacheLog(res.entries);
       onNotify({
         tone: "info",
         text: res.dry_run
-          ? `Dry-Run cleanup preview: ~${formatSize(res.reclaimed_mb)} estimated across ${selectedCaches.length} target(s).`
+          ? `Dry-Run cleanup preview: ~${formatSize(res.reclaimed_mb)} estimated across ${activeSelectedCaches.length} target(s).`
           : `Cleanup complete — freed ${formatSize(res.reclaimed_mb)}.`,
       });
       if (!res.dry_run) await refreshCaches();
     } catch (err) {
+      if (!mountedRef.current) return;
       onNotify({
         tone: "error",
         text: err instanceof Error ? err.message : String(err),
       });
     } finally {
-      setToolBusy(null);
+      toolInFlightRef.current = false;
+      if (mountedRef.current) setToolBusy(null);
     }
   };
 
   const handleRunHealthTool = async (tool: string, title: string) => {
+    if (toolInFlightRef.current) return;
+    toolInFlightRef.current = true;
     setToolBusy(tool);
     try {
       const res = await runHealthTool(tool, osDriveIsSsd);
+      if (!mountedRef.current) return;
       setToolOutput({ title, text: res.output || "(No output returned)" });
       onNotify({
         tone: res.ok ? "info" : "warn",
         text: res.ok ? `${title} completed.` : `${title}: requires Administrator privilege.`,
       });
     } catch (err) {
+      if (!mountedRef.current) return;
       onNotify({
         tone: "error",
         text: err instanceof Error ? err.message : String(err),
       });
     } finally {
-      setToolBusy(null);
+      toolInFlightRef.current = false;
+      if (mountedRef.current) setToolBusy(null);
     }
   };
 
   const handleScanWinget = async () => {
+    if (wingetInFlightRef.current) return;
+    wingetInFlightRef.current = true;
+    const seq = ++wingetSeqRef.current;
     setScanningApps(true);
     setWingetPreviewLog(null);
     try {
       const rows = await scanWingetUpgrades();
+      if (!mountedRef.current || seq !== wingetSeqRef.current) return;
       setUpgrades(rows);
       onNotify({
         tone: "info",
@@ -134,6 +170,7 @@ export function MaintenanceView({
             : `Found ${rows.length} outdated app(s) via winget (read-only scan).`,
       });
     } catch (err) {
+      if (!mountedRef.current || seq !== wingetSeqRef.current) return;
       onNotify({
         tone: "warn",
         text: `winget scan failed: ${
@@ -141,7 +178,8 @@ export function MaintenanceView({
         }`,
       });
     } finally {
-      setScanningApps(false);
+      wingetInFlightRef.current = false;
+      if (mountedRef.current) setScanningApps(false);
     }
   };
 
@@ -153,21 +191,26 @@ export function MaintenanceView({
       setWingetPreviewLog((prev) => [line, ...(prev ?? []).slice(0, 4)]);
       return;
     }
+    if (toolInFlightRef.current) return;
+    toolInFlightRef.current = true;
     setToolBusy(packageId ?? "winget-all");
     try {
       const out = await runWingetUpgrade(packageId);
+      if (!mountedRef.current) return;
       setToolOutput({
         title: packageId ? `Upgrade ${packageId}` : "Bulk winget upgrade",
         text: out || "Upgrade finished.",
       });
       await handleScanWinget();
     } catch (err) {
+      if (!mountedRef.current) return;
       onNotify({
         tone: "error",
         text: err instanceof Error ? err.message : String(err),
       });
     } finally {
-      setToolBusy(null);
+      toolInFlightRef.current = false;
+      if (mountedRef.current) setToolBusy(null);
     }
   };
 
@@ -276,7 +319,7 @@ export function MaintenanceView({
               <div className="mt-3 flex items-center justify-end">
                 <button
                   type="button"
-                  disabled={toolBusy !== null || selectedCaches.length === 0}
+                  disabled={toolBusy !== null || activeSelectedCaches.length === 0}
                   onClick={() => void handleCleanCaches()}
                   className="h-9 px-4 rounded-[4px] bg-[#7FA68F] hover:bg-[#90B6A0] text-[#0E1412] text-[13.5px] font-semibold flex items-center gap-2 cursor-pointer disabled:opacity-50"
                 >

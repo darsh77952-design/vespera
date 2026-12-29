@@ -125,7 +125,7 @@ export function TweaksView({
             aria-label="Filter by category"
             value={categoryFilter}
             onChange={(e) => setCategoryFilter(e.target.value)}
-            className="h-9 px-3 rounded-[4px] border border-white/[0.10] bg-[#1A2122] text-[13.5px] text-[#F1F5F4] cursor-pointer"
+            className="h-9 px-3 rounded-[4px] border border-white/[0.10] bg-[#1A2122] text-[13.5px] text-[#F1F5F4] cursor-pointer max-w-[220px]"
           >
             {categories.map((cat) => (
               <option key={cat} value={cat}>
@@ -146,7 +146,7 @@ export function TweaksView({
             <option value="Advanced">Advanced</option>
           </select>
 
-          <label className="flex items-center gap-2 text-[13.5px] text-[#B0BCBE] cursor-pointer select-none ml-auto">
+          <label className="flex items-center gap-2 text-[13.5px] text-[#B0BCBE] cursor-pointer select-none xl:ml-auto">
             <input
               type="checkbox"
               checked={showLocked}

@@ -30,15 +30,31 @@ export function SettingsView({
   onNotify,
 }: SettingsViewProps) {
   const fileRef = useRef<HTMLInputElement | null>(null);
+  const mountedRef = useRef(true);
+  const exportInFlightRef = useRef(false);
+  const importInFlightRef = useRef(false);
   const [includeOverrides, setIncludeOverrides] = useState(false);
+  const [exporting, setExporting] = useState(false);
+  const [importing, setImporting] = useState(false);
   const [lastImport, setLastImport] = useState<ProfileImportResult | null>(null);
   const [dataPath, setDataPath] = useState<string>("%APPDATA%\\Vespera");
 
   useEffect(() => {
-    void getVesperaDataPath().then(setDataPath).catch(() => {});
+    mountedRef.current = true;
+    void getVesperaDataPath()
+      .then((path) => {
+        if (mountedRef.current) setDataPath(path);
+      })
+      .catch(() => {});
+    return () => {
+      mountedRef.current = false;
+    };
   }, []);
 
   const handleExport = async () => {
+    if (exportInFlightRef.current) return;
+    exportInFlightRef.current = true;
+    setExporting(true);
     try {
       const json = await exportProfileJson(
         includeOverrides ? overrides.osVersion : null,
@@ -52,25 +68,37 @@ export function SettingsView({
       const a = document.createElement("a");
       a.href = url;
       a.download = `vespera-profile-${new Date().toISOString().slice(0, 10)}.json`;
+      document.body.appendChild(a);
       a.click();
-      URL.revokeObjectURL(url);
-      onNotify({
-        tone: "info",
-        text: `Exported shareable profile with ${selectedIds.length} selected tweak(s) — zero hardware IDs or NIC GUIDs included.`,
-      });
+      a.remove();
+      window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+      if (mountedRef.current) {
+        onNotify({
+          tone: "info",
+          text: `Exported shareable profile with ${selectedIds.length} selected tweak(s) — zero hardware IDs or NIC GUIDs included.`,
+        });
+      }
     } catch (err) {
-      onNotify({
-        tone: "error",
-        text: err instanceof Error ? err.message : String(err),
-      });
+      if (mountedRef.current) {
+        onNotify({
+          tone: "error",
+          text: err instanceof Error ? err.message : String(err),
+        });
+      }
+    } finally {
+      exportInFlightRef.current = false;
+      if (mountedRef.current) setExporting(false);
     }
   };
 
   const handleFileChange = async (file: File | undefined) => {
-    if (!file || !profileContext) return;
+    if (!file || !profileContext || importInFlightRef.current) return;
+    importInFlightRef.current = true;
+    setImporting(true);
     try {
       const raw = await file.text();
       const result = await importProfileJson(raw, profileContext);
+      if (!mountedRef.current) return;
       setLastImport(result);
       onImportApplied(result);
       onNotify({
@@ -81,12 +109,42 @@ export function SettingsView({
         text: `Imported ${result.accepted_ids.length} compatible tweak(s) (${result.dropped_protected.length} protected/incompatible skipped, ${result.dropped_unknown.length} unknown dropped).`,
       });
     } catch (err) {
-      onNotify({
-        tone: "error",
-        text: err instanceof Error ? err.message : String(err),
-      });
+      if (mountedRef.current) {
+        onNotify({
+          tone: "error",
+          text: err instanceof Error ? err.message : String(err),
+        });
+      }
     } finally {
+      importInFlightRef.current = false;
+      if (mountedRef.current) setImporting(false);
       if (fileRef.current) fileRef.current.value = "";
+    }
+  };
+
+  const handleOpenVesperaFolder = async () => {
+    try {
+      await openVesperaFolder();
+    } catch (err) {
+      if (mountedRef.current) {
+        onNotify({
+          tone: "error",
+          text: err instanceof Error ? err.message : String(err),
+        });
+      }
+    }
+  };
+
+  const handleOpenLogsFolder = async () => {
+    try {
+      await openLogsFolder();
+    } catch (err) {
+      if (mountedRef.current) {
+        onNotify({
+          tone: "error",
+          text: err instanceof Error ? err.message : String(err),
+        });
+      }
     }
   };
 
@@ -138,11 +196,12 @@ export function SettingsView({
 
                 <button
                   type="button"
+                  disabled={exporting}
                   onClick={() => void handleExport()}
-                  className="h-9 px-4 rounded-[4px] bg-[#7FA68F] hover:bg-[#90B6A0] text-[#0E1412] text-[13.5px] font-semibold inline-flex items-center gap-2 cursor-pointer"
+                  className="h-9 px-4 rounded-[4px] bg-[#7FA68F] hover:bg-[#90B6A0] text-[#0E1412] text-[13.5px] font-semibold inline-flex items-center gap-2 cursor-pointer disabled:opacity-50"
                 >
                   <Download className="w-4 h-4" strokeWidth={1.75} />
-                  <span>Export profile (.json)</span>
+                  <span>{exporting ? "Exporting…" : "Export profile (.json)"}</span>
                 </button>
               </div>
 
@@ -166,12 +225,12 @@ export function SettingsView({
 
                 <button
                   type="button"
-                  disabled={!profileContext}
+                  disabled={!profileContext || importing}
                   onClick={() => fileRef.current?.click()}
                   className="h-9 px-4 rounded-[4px] border border-white/[0.12] bg-white/[0.06] hover:bg-white/[0.10] text-[#F1F5F4] text-[13.5px] font-medium inline-flex items-center gap-2 cursor-pointer disabled:opacity-50"
                 >
                   <Upload className="w-4 h-4 text-[#B0BCBE]" strokeWidth={1.5} />
-                  <span>Choose profile (.json)</span>
+                  <span>{importing ? "Importing…" : "Choose profile (.json)"}</span>
                 </button>
               </div>
 
@@ -224,7 +283,7 @@ export function SettingsView({
                 </div>
                 <button
                   type="button"
-                  onClick={() => void openVesperaFolder()}
+                  onClick={() => void handleOpenVesperaFolder()}
                   className="h-8 px-3 rounded-[4px] border border-white/[0.10] bg-white/[0.05] hover:bg-white/[0.09] text-[#F1F5F4] text-[13px] font-medium shrink-0 cursor-pointer"
                 >
                   Open folder
@@ -248,7 +307,7 @@ export function SettingsView({
                 </div>
                 <button
                   type="button"
-                  onClick={() => void openLogsFolder()}
+                  onClick={() => void handleOpenLogsFolder()}
                   className="h-8 px-3 rounded-[4px] border border-white/[0.10] bg-white/[0.05] hover:bg-white/[0.09] text-[#F1F5F4] text-[13px] font-medium shrink-0 cursor-pointer"
                 >
                   Open logs
