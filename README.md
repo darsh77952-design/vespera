@@ -8,21 +8,21 @@ Vespera contains **no snake-oil tweaks**, **no unofficial driver mirrors**, and 
 
 * **Hardware-Aware 4-Step Setup Wizard (`Setup`):**
   * Auto-detects OS build (Windows 10/11), form factor (Laptop/Desktop via battery and SMBIOS chassis), CPU, RAM tier, `C:\` SSD/HDD media, active network adapter, and both active and Eco-mode/inactive GPUs (with accurate PCI vendor ID detection).
-  * Plain-English questionnaire protects features you rely on (Printer, Xbox / Game Pass, Bluetooth, Microsoft Store, OneDrive, Phone Link, Hyper-V / WSL2 / Virtualization, and laptop battery life priority).
-  * **42 reversible tweaks** across Privacy & Telemetry, Services & Background, UI & Responsiveness, Gaming & Graphics, Memory & Storage (including dynamic `SvcHostSplitThresholdInKB` computed from actual RAM), and Power & Latency.
+  * Plain-English questionnaire tracks features you rely on (actively gating Printer, Xbox / Game Pass, Bluetooth, Phone Link, and laptop battery life priority across 7 tweaks; Microsoft Store, OneDrive, and Hyper-V / WSL2 / Virtualization are saved in profiles and left untouched by the current catalog).
+  * **43 reversible tweaks** across Privacy & Telemetry, Services & Background, UI & Responsiveness, Gaming & Graphics, Memory & Storage (including dynamic `SvcHostSplitThresholdInKB` computed from actual RAM), and Power & Latency.
   * **No-regression diff engine:** Skips `Manual` service tweaks if already `Disabled`, skips numeric lower-is-better tweaks (`MenuShowDelay`, `SystemResponsiveness`) when already faster, skips `SvcHostSplitThresholdInKB` when already `>= RAM_KB`, and clears only bit `4` (`SKF_HOTKEYACTIVE`) on `StickyKeys\Flags` without overwriting custom flags.
 * **Direct `Tweaks` Catalog View:** Searchable, category- and risk-filtered tweak list synced directly with Step 3.
 * **Dual Rollback Safety Net (`Safety`):**
   * Pre-change **JSON snapshots** in `%APPDATA%\Vespera\snapshots\` capturing exact registry existence/types/values, service startup types, DNS servers, NIC advanced properties, and `powercfg` settings for 1-click revert.
   * **Windows System Restore** creation (bypasses the 24-hour cooldown temporarily inside `try / finally`) with post-reboot verification that deletes **only** Vespera's recorded restore point via Win32 `SRRemoveRestorePoint`.
 * **Network & DNS (`Network`):** Async UDP DNS latency benchmark (Cloudflare, Google, Quad9, AdGuard, OpenDNS, and current ISP DNS), multi-adapter selector, snapshot-backed DNS apply / DHCP reset, safe allowlisted NIC advanced properties, and Dry-Run-aware DNS flush.
-* **Hybrid Driver Checker (`Drivers`):** Curated core driver inventory (including Eco-mode dGPUs), automatic read-only Windows Update Agent COM outdated check with device cross-matching, safe restore-point-backed in-app installs via Windows Update, and official vendor download portals (`NVIDIA`, `Intel`, `AMD`, and inferred OEM support).
+* **Hybrid Driver Checker (`Drivers`):** Curated core driver inventory (including Eco-mode dGPUs), automatic read-only Windows Update Agent COM outdated check with device cross-matching, safe restore-point-backed in-app installs via Windows Update (post-reboot rollback uses System Restore / `rstrui.exe` rather than JSON revert), and official vendor download portals (`NVIDIA`, `Intel`, `AMD`, and inferred OEM support).
 * **Cleanup & Maintenance (`Cleanup`):** Reclaimable cache scanner (`%TEMP%`, `C:\Windows\Temp`, Windows Update download cache, DirectX/GPU shader caches), `winget upgrade` scanner/runner, `DISM` CheckHealth/RestoreHealth, `sfc /scannow`, and SSD-only `ReTrim`.
 * **Portable Profiles (`Settings`):** Schema-v1 `.json` export/import that strips machine-specific hardware IDs and NIC GUIDs and re-evaluates imported tweaks against the destination PC.
 
 ## Portable Download & Verification
 
-Download **`vespera.exe`** from the [Releases](../../releases) page. No installer is required; all snapshots, verification state, and logs are stored locally under `%APPDATA%\Vespera\`.
+Download **`vespera.exe`** from the [Releases](https://github.com/darsh77952-design/vespera/releases) page. No installer is required; all snapshots, verification state, and logs are stored locally under `%APPDATA%\Vespera\`.
 
 * **SmartScreen Note:** Because `vespera.exe` is unsigned and requests administrator elevation (`requireAdministrator`), Microsoft Defender SmartScreen may display *"Windows protected your PC"* on first launch. Verify the checksum below, then choose **More info → Run anyway**.
 * **WebView2 Requirement:** Requires the Microsoft Edge **WebView2 Runtime** (built into Windows 11 and modern Windows 10 installations).
