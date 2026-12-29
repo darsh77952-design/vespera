@@ -687,7 +687,7 @@ pub fn apply_powercfg_value(setting: &str, value: &str) -> Result<(), String> {
     }
 }
 
-fn save_snapshot_in_dir(dir: &Path, snapshot: &Snapshot) -> Result<PathBuf, String> {
+pub(crate) fn save_snapshot_in_dir(dir: &Path, snapshot: &Snapshot) -> Result<PathBuf, String> {
     if snapshot.file_name.is_empty()
         || snapshot.file_name.contains('/')
         || snapshot.file_name.contains('\\')
@@ -948,7 +948,7 @@ fn delete_missing_registry_entry(root: &RegKey, path: &str, name: &str) -> Resul
     }
 }
 
-fn apply_revert_item(item: &SnapshotItem) -> Result<String, String> {
+pub(crate) fn apply_revert_item(item: &SnapshotItem) -> Result<String, String> {
     match item {
         SnapshotItem::Registry {
             hive,

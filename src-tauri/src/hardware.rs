@@ -827,6 +827,7 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "requires live host hardware/network"]
     fn live_hardware_detect_vendors_match_pci_ids() {
         let profile = detect_hardware().expect("hardware detection should succeed");
         assert!(!profile.gpus.is_empty(), "expected at least one GPU");

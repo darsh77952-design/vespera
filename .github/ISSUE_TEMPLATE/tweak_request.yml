@@ -1,0 +1,59 @@
+name: Tweak request
+description: Suggest a safe, reversible, non-snake-oil Windows 10/11 tweak for Vespera.
+title: "[Tweak]: "
+labels: ["enhancement"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Vespera only accepts tweaks that are **documented**, **reversible**, and **do not weaken** Windows Defender, Security Center, Windows Update servicing, Audio, or core networking.
+
+  - type: input
+    id: tweak_name
+    attributes:
+      label: Tweak name
+      placeholder: "e.g., Disable Windows Tips in Settings"
+    validations:
+      required: true
+
+  - type: dropdown
+    id: category
+    attributes:
+      label: Category
+      options:
+        - Privacy & Telemetry
+        - Services & Background
+        - UI & Responsiveness
+        - Gaming & Graphics
+        - Memory & Storage
+        - Power & Latency
+    validations:
+      required: true
+
+  - type: dropdown
+    id: os_support
+    attributes:
+      label: Supported Windows versions
+      options:
+        - Both Windows 10 and 11
+        - Windows 11 only
+        - Windows 10 only
+    validations:
+      required: true
+
+  - type: textarea
+    id: technical
+    attributes:
+      label: Exact registry key / service / powercfg setting
+      description: Provide the exact target path, value type/data, and default/revert behavior.
+      render: text
+    validations:
+      required: true
+
+  - type: textarea
+    id: rationale
+    attributes:
+      label: What it improves & trade-offs
+      description: Explain measurable benefit, side effects, and any laptop/peripheral protections needed.
+    validations:
+      required: true

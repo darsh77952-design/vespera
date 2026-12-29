@@ -6,6 +6,7 @@ dist/
 
 # Rust / Tauri build artifacts & binaries
 src-tauri/target/
+src-tauri/gen/schemas/
 *.pdb
 *.exe
 *.msi

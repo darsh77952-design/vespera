@@ -97,7 +97,7 @@ export function Titlebar({ dryRun }: TitlebarProps) {
           data-tauri-drag-region
           className="text-[12.5px] text-[#8C999C] tabular-nums leading-none"
         >
-          v0.1.1
+          v0.1.2
         </span>
       </div>
 

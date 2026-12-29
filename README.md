@@ -1,8 +1,20 @@
 # Vespera
 
+[![CI](https://github.com/darsh77952-design/vespera/actions/workflows/ci.yml/badge.svg)](https://github.com/darsh77952-design/vespera/actions/workflows/ci.yml)
+[![Latest Release](https://img.shields.io/github/v/release/darsh77952-design/vespera?color=7FA68F)](https://github.com/darsh77952-design/vespera/releases/latest)
+[![License: MIT](https://img.shields.io/badge/license-MIT-4f5d60)](LICENSE)
+
 A native, portable Windows 10/11 system utility built with **Tauri v2**, **Rust**, **React**, and **TypeScript**. Inspired by WinUtil and styled after native Windows 11 system utilities with automatic hardware detection, transparent Dry-Run inspection, and dual-layer rollback safety.
 
 Vespera contains **no snake-oil tweaks**, **no unofficial driver mirrors**, and **never disables** Windows Defender, Security Center, Windows Update servicing, Windows Audio, or core networking.
+
+## Why Vespera?
+
+* **No-regression diffs:** Reads live values first and skips tweaks that are already tuned or stricter (e.g., never reverts a `Disabled` service to `Manual`, never raises `MenuShowDelay` / `SystemResponsiveness`, never shrinks `SvcHostSplitThresholdInKB` below detected RAM, and clears only bit `4` on `StickyKeys\Flags`).
+* **Dual rollback safety net:** Writes atomic pre-change JSON snapshots **before** the first mutation (refusing uncaptured actions) and creates a System Restore point whose exact sequence number is removed via Win32 `SRRemoveRestorePoint` after post-reboot confirmation.
+* **Hard safety guardrails:** Blocklists Windows Defender, Security Center, Windows Update servicing, Windows Audio, and core networking in both apply and revert paths.
+* **Zero `wmic`:** Uses native Win32/registry APIs (`winreg`), async UDP DNS sockets, and hidden PowerShell (`CREATE_NO_WINDOW`) with command timeouts and process-tree cleanup.
+* **CI-attested portable binary:** Single ~10 MB executable with static VC++ runtime linking, built on GitHub Actions `windows-latest` with `actions/attest-build-provenance` and `SHA256SUMS.txt`.
 
 ## Screenshots
 
@@ -36,13 +48,19 @@ Download **`vespera.exe`** from the [Releases](https://github.com/darsh77952-des
 
 * **SmartScreen Note:** Because `vespera.exe` is unsigned and requests administrator elevation (`requireAdministrator`), Microsoft Defender SmartScreen may display *"Windows protected your PC"* on first launch. Verify the checksum below, then choose **More info → Run anyway**.
 * **WebView2 Requirement:** Requires the Microsoft Edge **WebView2 Runtime** (built into Windows 11 and modern Windows 10 installations).
+* **Verify Build Provenance Attestation (GitHub CLI, recommended):**
+
+```powershell
+gh attestation verify .\vespera.exe -R darsh77952-design/vespera
+```
+
 * **Verify SHA-256 Checksum (PowerShell):**
 
 ```powershell
 Get-FileHash .\vespera.exe -Algorithm SHA256
 ```
 
-Compare the output against the SHA-256 hash listed in the corresponding GitHub Release notes.
+Compare the output against the SHA-256 hash listed in the corresponding GitHub Release notes or the attached `SHA256SUMS.txt`. See [SECURITY.md](SECURITY.md) for Vespera's safety and threat model.
 
 ## Build from Source
 

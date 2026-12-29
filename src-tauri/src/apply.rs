@@ -809,4 +809,153 @@ mod tests {
         assert_eq!(error_count, 1);
         assert_eq!(snapshot.unwrap().items.len(), 1);
     }
+
+    #[test]
+    fn ci_elevated_hkcu_roundtrip() {
+        if std::env::var("VESPERA_CI_ELEVATED_TEST").as_deref() != Ok("1") {
+            return;
+        }
+
+        const TEST_KEY: &str = r"Software\VesperaCITest";
+
+        struct CleanupGuard {
+            tmp_dir: std::path::PathBuf,
+        }
+        impl Drop for CleanupGuard {
+            fn drop(&mut self) {
+                let hkcu = RegKey::predef(HKEY_CURRENT_USER);
+                let _ = hkcu.delete_subkey_all(TEST_KEY);
+                let _ = std::fs::remove_dir_all(&self.tmp_dir);
+            }
+        }
+
+        let tmp_dir = std::env::temp_dir().join(format!(
+            "vespera-ci-elevated-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+        let _guard = CleanupGuard {
+            tmp_dir: tmp_dir.clone(),
+        };
+
+        let hkcu = RegKey::predef(HKEY_CURRENT_USER);
+        let _ = hkcu.delete_subkey_all(TEST_KEY);
+        let (key, _) = hkcu
+            .create_subkey(TEST_KEY)
+            .expect("create HKCU\\Software\\VesperaCITest");
+        key.set_value("ExistingDword", &42u32).unwrap();
+        key.set_value("ExistingQword", &0x1_0000_0005u64).unwrap();
+        key.set_raw_value(
+            "ExistingBin",
+            &RegValue {
+                bytes: vec![0xDE, 0xAD, 0xBE, 0xEF],
+                vtype: REG_BINARY,
+            },
+        )
+        .unwrap();
+
+        let actions = vec![
+            TweakAction::Registry {
+                hive: "HKCU".to_string(),
+                path: TEST_KEY.to_string(),
+                name: "ExistingDword".to_string(),
+                value_type: "REG_DWORD".to_string(),
+                value: "7".to_string(),
+                compare: None,
+                bit_mask: None,
+            },
+            TweakAction::Registry {
+                hive: "HKCU".to_string(),
+                path: TEST_KEY.to_string(),
+                name: "ExistingQword".to_string(),
+                value_type: "REG_QWORD".to_string(),
+                value: "9".to_string(),
+                compare: None,
+                bit_mask: None,
+            },
+            TweakAction::Registry {
+                hive: "HKCU".to_string(),
+                path: TEST_KEY.to_string(),
+                name: "ExistingBin".to_string(),
+                value_type: "REG_BINARY".to_string(),
+                value: "0102".to_string(),
+                compare: None,
+                bit_mask: None,
+            },
+            TweakAction::Registry {
+                hive: "HKCU".to_string(),
+                path: TEST_KEY.to_string(),
+                name: "NewSz".to_string(),
+                value_type: "REG_SZ".to_string(),
+                value: "Vespera-CI".to_string(),
+                compare: None,
+                bit_mask: None,
+            },
+        ];
+
+        // 1. Capture exact pre-change states
+        let captured: Vec<SnapshotItem> = actions
+            .iter()
+            .map(|a| capture_action_snapshot(a).expect("capture pre-state"))
+            .collect();
+
+        // 2. Save atomic JSON snapshot BEFORE any mutation
+        let snap = crate::safety::build_snapshot(
+            "CI Elevated HKCU Round-Trip".to_string(),
+            false,
+            false,
+            None,
+            captured,
+        );
+        let snap_path = crate::safety::save_snapshot_in_dir(&tmp_dir, &snap)
+            .expect("atomic save snapshot");
+
+        // 3. Apply all mutations
+        for action in &actions {
+            execute_action(action, None).expect("apply action");
+        }
+        assert_eq!(key.get_value::<u32, _>("ExistingDword").unwrap(), 7);
+        assert_eq!(key.get_value::<u64, _>("ExistingQword").unwrap(), 9);
+        assert_eq!(
+            key.get_raw_value("ExistingBin").unwrap().bytes,
+            vec![0x01, 0x02]
+        );
+        assert_eq!(key.get_value::<String, _>("NewSz").unwrap(), "Vespera-CI");
+
+        // 4. Reload snapshot from disk and 1-click revert every item
+        let raw = std::fs::read_to_string(&snap_path).expect("read snapshot json");
+        let reloaded: Snapshot = serde_json::from_str(&raw).expect("parse snapshot json");
+        assert_eq!(reloaded.items.len(), 4);
+        for item in &reloaded.items {
+            crate::safety::apply_revert_item(item).expect("revert item");
+        }
+
+        // 5. Assert exact restored state and missing-before-apply deletion
+        assert_eq!(key.get_value::<u32, _>("ExistingDword").unwrap(), 42);
+        assert_eq!(
+            key.get_value::<u64, _>("ExistingQword").unwrap(),
+            0x1_0000_0005u64
+        );
+        assert_eq!(
+            key.get_raw_value("ExistingBin").unwrap().bytes,
+            vec![0xDE, 0xAD, 0xBE, 0xEF]
+        );
+        assert_eq!(
+            key.get_value::<String, _>("NewSz")
+                .expect_err("NewSz must be deleted on revert")
+                .kind(),
+            std::io::ErrorKind::NotFound
+        );
+
+        // 6. Clean up the test subkey explicitly and confirm absence
+        drop(key);
+        hkcu.delete_subkey_all(TEST_KEY)
+            .expect("delete HKCU\\Software\\VesperaCITest");
+        assert_eq!(
+            hkcu.open_subkey(TEST_KEY)
+                .expect_err("VesperaCITest key must not remain")
+                .kind(),
+            std::io::ErrorKind::NotFound
+        );
+    }
 }

@@ -1,0 +1,73 @@
+name: Bug report
+description: Report a crash, incorrect detection, diff bug, or rollback issue in Vespera.
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for helping improve Vespera. Please avoid attaching personal files or unredacted network identifiers.
+
+  - type: input
+    id: vespera_version
+    attributes:
+      label: Vespera version
+      placeholder: "e.g., v0.1.2"
+    validations:
+      required: true
+
+  - type: input
+    id: windows_version
+    attributes:
+      label: Windows version & build
+      placeholder: "e.g., Windows 11 24H2 (Build 26100.3194) or Windows 10 22H2"
+    validations:
+      required: true
+
+  - type: dropdown
+    id: form_factor
+    attributes:
+      label: Device type
+      options:
+        - Laptop
+        - Desktop
+        - Virtual Machine
+    validations:
+      required: true
+
+  - type: dropdown
+    id: mode
+    attributes:
+      label: Mode when issue occurred
+      options:
+        - Dry-Run (preview)
+        - Elevated live apply / revert
+        - Read-only scan (Hardware / Network / Drivers / Cleanup)
+    validations:
+      required: true
+
+  - type: textarea
+    id: summary
+    attributes:
+      label: What happened?
+      description: Describe the unexpected behavior and what you expected instead.
+    validations:
+      required: true
+
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      placeholder: |
+        1. Open Vespera...
+        2. Go to...
+        3. Click...
+    validations:
+      required: true
+
+  - type: textarea
+    id: logs
+    attributes:
+      label: Relevant log output (optional)
+      description: Paste relevant lines from `%APPDATA%\Vespera\logs\` (remove anything private).
+      render: text

@@ -1252,6 +1252,7 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "requires live host hardware/network"]
     fn live_driver_scan_parses_cleanly() {
         let res = scan_drivers().expect("driver scan should succeed");
         assert!(!res.drivers.is_empty(), "expected core drivers");

@@ -642,6 +642,7 @@ mod tests {
     }
 
     #[tokio::test]
+    #[ignore = "requires live host hardware/network"]
     async fn live_dns_benchmark_reads_cleanly() {
         let rows = benchmark_dns(vec!["fe80::1".to_string(), "8.8.8.8".to_string()])
             .await
