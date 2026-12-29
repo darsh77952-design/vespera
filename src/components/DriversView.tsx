@@ -1,9 +1,10 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { Download, ExternalLink, RefreshCw } from "lucide-react";
 import {
   checkAndMatchDrivers,
   installDriverUpdates,
+  isTauriRuntime,
   scanDrivers,
 } from "../lib/tauri";
 import type { ElevationStatus } from "../types/hardware";
@@ -62,38 +63,60 @@ export function DriversView({
   const [installReport, setInstallReport] =
     useState<DriverInstallReport | null>(null);
 
+  const mountedRef = useRef(true);
+  const scanSeqRef = useRef(0);
+  const wuSeqRef = useRef(0);
+  const installInFlightRef = useRef(false);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+
   const isUnElevated = elevation !== null && !elevation.is_elevated;
   const effectiveDryRun = dryRun || isUnElevated;
 
   const runWuCheck = useCallback(async (localDrivers: DriverInventoryItem[]) => {
+    const seq = ++wuSeqRef.current;
     setCheckingWu(true);
     setWuError(null);
     try {
       const matched = await checkAndMatchDrivers(localDrivers);
+      if (!mountedRef.current || seq !== wuSeqRef.current) return;
       setDrivers(matched.drivers);
       setPendingUpdates(matched.pending_updates);
       setUnmatchedIds(
         new Set(matched.unmatched_updates.map((u) => u.update_id))
       );
     } catch (err) {
+      if (!mountedRef.current || seq !== wuSeqRef.current) return;
       setWuError(err instanceof Error ? err.message : String(err));
       setPendingUpdates(null);
     } finally {
-      setCheckingWu(false);
+      if (mountedRef.current && seq === wuSeqRef.current) {
+        setCheckingWu(false);
+      }
     }
   }, []);
 
   const loadDrivers = useCallback(async () => {
+    const seq = ++scanSeqRef.current;
+    wuSeqRef.current += 1;
     setLoading(true);
     setWuError(null);
+    setPendingUpdates(null);
     try {
       const data = await scanDrivers();
+      if (!mountedRef.current || seq !== scanSeqRef.current) return;
       setScan(data);
       setDrivers(data.drivers);
       setLoading(false);
       // Automatically trigger non-blocking Windows Update driver check alongside local inventory
       void runWuCheck(data.drivers);
     } catch (err) {
+      if (!mountedRef.current || seq !== scanSeqRef.current) return;
       setLoading(false);
       onNotify({
         tone: "error",
@@ -107,10 +130,12 @@ export function DriversView({
   }, [loadDrivers]);
 
   const handleInstall = async (updateIds: string[], busyKey: string) => {
-    if (updateIds.length === 0) return;
+    if (updateIds.length === 0 || installInFlightRef.current) return;
+    installInFlightRef.current = true;
     setInstallingKey(busyKey);
     try {
       const report = await installDriverUpdates(updateIds, effectiveDryRun);
+      if (!mountedRef.current) return;
       setInstallReport(report);
 
       if (!report.dry_run) {
@@ -125,22 +150,34 @@ export function DriversView({
         if (report.reboot_required) {
           await onRefreshVerification();
         }
-        await runWuCheck(drivers);
+        if (mountedRef.current) {
+          await runWuCheck(drivers);
+        }
       }
     } catch (err) {
+      if (!mountedRef.current) return;
       onNotify({
         tone: "error",
         text: err instanceof Error ? err.message : String(err),
       });
     } finally {
-      setInstallingKey(null);
+      installInFlightRef.current = false;
+      if (mountedRef.current) setInstallingKey(null);
     }
   };
 
   const handleOpenLink = async (url: string) => {
     try {
+      if (import.meta.env.DEV && !isTauriRuntime()) {
+        onNotify({
+          tone: "info",
+          text: `[DEV MOCK] Would open external link: ${url}`,
+        });
+        return;
+      }
       await openUrl(url);
     } catch (err) {
+      if (!mountedRef.current) return;
       onNotify({
         tone: "error",
         text: err instanceof Error ? err.message : String(err),

@@ -57,7 +57,8 @@ pub fn validate_and_import_profile(
     raw_json: &str,
     ctx: &ProfileContext,
 ) -> Result<ProfileImportResult, String> {
-    let parsed: VesperaProfile = serde_json::from_str(raw_json)
+    let clean_json = raw_json.strip_prefix('\u{feff}').unwrap_or(raw_json);
+    let mut parsed: VesperaProfile = serde_json::from_str(clean_json)
         .map_err(|e| format!("Invalid profile JSON format: {e}"))?;
 
     if parsed.schema_version != PROFILE_SCHEMA_VERSION {
@@ -67,15 +68,21 @@ pub fn validate_and_import_profile(
         ));
     }
 
+    parsed.gpu_tgp_watts = parsed.gpu_tgp_watts.filter(|w| *w >= 15 && *w <= 600);
+
     let catalog = load_catalog()?;
     let known_ids: HashSet<String> = catalog.into_iter().map(|t| t.id).collect();
     let evaluated = evaluate_catalog(ctx, &parsed.answers)?;
 
+    let mut seen = HashSet::new();
     let mut accepted_ids = Vec::new();
     let mut dropped_protected = Vec::new();
     let mut dropped_unknown = Vec::new();
 
     for id in &parsed.selected_tweak_ids {
+        if !seen.insert(id.clone()) {
+            continue;
+        }
         if !known_ids.contains(id) {
             dropped_unknown.push(id.clone());
             continue;
@@ -194,6 +201,15 @@ mod tests {
         assert!(imported.dropped_protected.contains(&"power_plan_high_perf".to_string()));
         assert!(imported.dropped_protected.contains(&"hags_enable".to_string()));
         assert_eq!(imported.dropped_unknown, vec!["fake_nonexistent_tweak"]);
+    }
+
+    #[test]
+    fn import_strips_bom_dedups_ids_and_filters_out_of_range_tgp() {
+        let with_bom = "\u{feff}{\"schema_version\":1,\"exported_at\":\"2026\",\"gpu_tgp_watts\":9999,\"answers\":{\"primary_use\":\"Everyday\",\"uses_printer\":true,\"uses_xbox\":false,\"uses_bluetooth\":true,\"uses_store_apps\":true,\"uses_onedrive\":false,\"uses_phone_link\":false,\"uses_virtualization\":false,\"battery_life_priority\":true},\"selected_tweak_ids\":[\"advertising_id_off\",\"advertising_id_off\"]}";
+        let imported = validate_and_import_profile(with_bom, &laptop_ctx())
+            .expect("BOM-prefixed JSON should import cleanly");
+        assert_eq!(imported.accepted_ids, vec!["advertising_id_off"]);
+        assert!(imported.profile.gpu_tgp_watts.is_none());
     }
 
     #[test]

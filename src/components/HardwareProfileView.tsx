@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import {
   AlertCircle,
   ArrowRight,
@@ -150,6 +150,12 @@ export function HardwareProfileView({
   const [tgpDraft, setTgpDraft] = useState<string>(
     overrides.gpuTgpWatts !== null ? String(overrides.gpuTgpWatts) : ""
   );
+
+  useEffect(() => {
+    if (overrides.gpuTgpWatts !== null) {
+      setTgpDraft(String(overrides.gpuTgpWatts));
+    }
+  }, [overrides.gpuTgpWatts]);
 
   const isUnElevated = elevation !== null && !elevation.is_elevated;
   const parsedDraft = tgpDraft === "" ? null : Number(tgpDraft);

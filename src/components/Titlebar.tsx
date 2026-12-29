@@ -13,27 +13,37 @@ export function Titlebar({ dryRun }: TitlebarProps) {
   useEffect(() => {
     if (!isTauriRuntime()) return;
     const win = getCurrentWindow();
+    let disposed = false;
     let unlisten: (() => void) | undefined;
 
-    void win.isMaximized().then(setIsMaximized).catch(() => {});
+    void win.isMaximized().then((max) => {
+      if (!disposed) setIsMaximized(max);
+    }).catch(() => {});
 
     void win
       .onResized(() => {
-        void win.isMaximized().then(setIsMaximized).catch(() => {});
+        void win.isMaximized().then((max) => {
+          if (!disposed) setIsMaximized(max);
+        }).catch(() => {});
       })
       .then((fn) => {
-        unlisten = fn;
+        if (disposed) {
+          fn();
+        } else {
+          unlisten = fn;
+        }
       })
       .catch(() => {});
 
     return () => {
+      disposed = true;
       if (unlisten) unlisten();
     };
   }, []);
 
   const handleMinimize = () => {
     if (!isTauriRuntime()) return;
-    void getCurrentWindow().minimize();
+    void getCurrentWindow().minimize().catch(() => {});
   };
 
   const handleToggleMaximize = () => {
@@ -47,7 +57,7 @@ export function Titlebar({ dryRun }: TitlebarProps) {
 
   const handleClose = () => {
     if (!isTauriRuntime()) return;
-    void getCurrentWindow().close();
+    void getCurrentWindow().close().catch(() => {});
   };
 
   return (
@@ -87,7 +97,7 @@ export function Titlebar({ dryRun }: TitlebarProps) {
           data-tauri-drag-region
           className="text-[12.5px] text-[#8C999C] tabular-nums leading-none"
         >
-          v0.1.0
+          v0.1.1
         </span>
       </div>
 

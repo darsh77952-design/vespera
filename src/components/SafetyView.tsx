@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import {
   ChevronDown,
   ChevronRight,
@@ -108,11 +108,32 @@ export function SafetyView({
   const [confirmRevertId, setConfirmRevertId] = useState<string | null>(null);
   const [revertReport, setRevertReport] = useState<RevertReport | null>(null);
 
+  const mountedRef = useRef(true);
+  const refreshSeqRef = useRef(0);
+  const busyInFlightRef = useRef(false);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!confirmRevertId) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setConfirmRevertId(null);
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [confirmRevertId]);
+
   const activeReport = revertReport ?? externalRevertReport ?? null;
   const isUnElevated = elevation !== null && !elevation.is_elevated;
   const effectiveDryRun = dryRun || isUnElevated;
 
   const refresh = useCallback(async () => {
+    const seq = ++refreshSeqRef.current;
     setLoading(true);
     try {
       const [snaps, sr, path] = await Promise.all([
@@ -120,16 +141,20 @@ export function SafetyView({
         getSystemRestoreStatus(),
         getVesperaDataPath(),
       ]);
+      if (!mountedRef.current || seq !== refreshSeqRef.current) return;
       setSnapshots(snaps);
       setRestoreStatus(sr);
       setDataPath(path);
     } catch (err) {
+      if (!mountedRef.current || seq !== refreshSeqRef.current) return;
       onNotify({
         tone: "error",
         text: err instanceof Error ? err.message : String(err),
       });
     } finally {
-      setLoading(false);
+      if (mountedRef.current && seq === refreshSeqRef.current) {
+        setLoading(false);
+      }
     }
   }, [onNotify]);
 
@@ -138,32 +163,41 @@ export function SafetyView({
   }, [refresh]);
 
   const handleSimulate = async () => {
+    if (busyInFlightRef.current) return;
+    busyInFlightRef.current = true;
     setBusy(true);
     try {
       const [snapshot, nextState] = await simulateVerificationFlow();
+      if (!mountedRef.current) return;
       onVerificationChange(nextState);
       setExpandedId(snapshot.id);
       await refresh();
+      if (!mountedRef.current) return;
       onNotify({
         tone: "info",
         text: `Created simulated snapshot ${snapshot.id} (read-only capture of 4 harmless items) and activated the post-reboot verification banner.`,
       });
     } catch (err) {
+      if (!mountedRef.current) return;
       onNotify({
         tone: "error",
         text: err instanceof Error ? err.message : String(err),
       });
     } finally {
-      setBusy(false);
+      busyInFlightRef.current = false;
+      if (mountedRef.current) setBusy(false);
     }
   };
 
   const handleRevert = async (snapshot: Snapshot) => {
+    if (busyInFlightRef.current) return;
+    busyInFlightRef.current = true;
     setBusy(true);
     setConfirmRevertId(null);
     if (onClearExternalRevertReport) onClearExternalRevertReport();
     try {
       const report = await revertSnapshot(snapshot.id, effectiveDryRun);
+      if (!mountedRef.current) return;
       setRevertReport(report);
       onNotify({
         tone: "info",
@@ -172,33 +206,44 @@ export function SafetyView({
           : `Live revert completed for ${snapshot.id} (${report.entries.length} items).`,
       });
     } catch (err) {
+      if (!mountedRef.current) return;
       onNotify({
         tone: "error",
         text: err instanceof Error ? err.message : String(err),
       });
     } finally {
-      setBusy(false);
+      busyInFlightRef.current = false;
+      if (mountedRef.current) setBusy(false);
     }
   };
 
   const handleDelete = async (snapshot: Snapshot) => {
+    if (busyInFlightRef.current) return;
+    busyInFlightRef.current = true;
     setBusy(true);
     try {
       await deleteSnapshot(snapshot.id);
+      if (!mountedRef.current) return;
       if (expandedId === snapshot.id) setExpandedId(null);
       if (revertReport?.snapshot_id === snapshot.id) setRevertReport(null);
+      if (externalRevertReport?.snapshot_id === snapshot.id) {
+        onClearExternalRevertReport?.();
+      }
       await refresh();
+      if (!mountedRef.current) return;
       onNotify({
         tone: "info",
         text: `Deleted snapshot ${snapshot.id}.`,
       });
     } catch (err) {
+      if (!mountedRef.current) return;
       onNotify({
         tone: "error",
         text: err instanceof Error ? err.message : String(err),
       });
     } finally {
-      setBusy(false);
+      busyInFlightRef.current = false;
+      if (mountedRef.current) setBusy(false);
     }
   };
 
@@ -297,6 +342,8 @@ export function SafetyView({
                   {snapshots.map((snap) => {
                     const isExpanded = expandedId === snap.id;
                     const confirming = confirmRevertId === snap.id;
+                    const isZeroItem =
+                      snap.tweak_count === 0 || snap.items.length === 0;
 
                     return (
                       <div key={snap.id} className="slate-row overflow-hidden">
@@ -357,18 +404,33 @@ export function SafetyView({
                               </>
                             ) : (
                               <>
-                                <button
-                                  type="button"
-                                  disabled={busy}
-                                  onClick={() => setConfirmRevertId(snap.id)}
-                                  className="h-8 px-3 rounded-[4px] border border-white/[0.10] bg-white/[0.05] hover:bg-white/[0.09] text-[#F1F5F4] text-[13px] font-medium flex items-center gap-1.5 transition-colors duration-140 cursor-pointer disabled:opacity-50"
-                                >
-                                  <RotateCcw
-                                    className="w-3.5 h-3.5 text-[#B0BCBE]"
-                                    strokeWidth={1.5}
-                                  />
-                                  <span>Revert</span>
-                                </button>
+                                {isZeroItem ? (
+                                  <button
+                                    type="button"
+                                    disabled={busy}
+                                    onClick={() => void handleOpenSystemRestore()}
+                                    className="h-8 px-3 rounded-[4px] border border-white/[0.10] bg-white/[0.05] hover:bg-white/[0.09] text-[#F1F5F4] text-[13px] font-medium flex items-center gap-1.5 transition-colors duration-140 cursor-pointer disabled:opacity-50"
+                                  >
+                                    <ExternalLink
+                                      className="w-3.5 h-3.5 text-[#B0BCBE]"
+                                      strokeWidth={1.5}
+                                    />
+                                    <span>System Restore</span>
+                                  </button>
+                                ) : (
+                                  <button
+                                    type="button"
+                                    disabled={busy}
+                                    onClick={() => setConfirmRevertId(snap.id)}
+                                    className="h-8 px-3 rounded-[4px] border border-white/[0.10] bg-white/[0.05] hover:bg-white/[0.09] text-[#F1F5F4] text-[13px] font-medium flex items-center gap-1.5 transition-colors duration-140 cursor-pointer disabled:opacity-50"
+                                  >
+                                    <RotateCcw
+                                      className="w-3.5 h-3.5 text-[#B0BCBE]"
+                                      strokeWidth={1.5}
+                                    />
+                                    <span>Revert</span>
+                                  </button>
+                                )}
                                 <button
                                   type="button"
                                   aria-label={`Delete snapshot ${snap.label}`}
@@ -385,25 +447,31 @@ export function SafetyView({
 
                         {isExpanded && (
                           <div className="px-4 pb-3.5 pt-2.5 border-t border-white/[0.06] bg-black/20 space-y-2.5">
-                            {snap.items.map((item, idx) => {
-                              const s = summarizeItem(item);
-                              return (
-                                <div
-                                  key={`${snap.id}-item-${idx}`}
-                                  className="pb-2.5 border-b border-white/[0.06] last:border-b-0 last:pb-0 text-[13.5px] leading-[1.55]"
-                                >
-                                  <div className="text-[#8C999C] font-medium">
-                                    {s.title}
+                            {snap.items.length === 0 ? (
+                              <div className="text-[13.5px] leading-[1.55] text-[#B0BCBE]">
+                                No registry or service tweak items were captured in this snapshot (restore-point-only record, e.g. from a pre-driver update). Use Windows System Restore (<span className="font-mono-code">rstrui.exe</span>) to roll back.
+                              </div>
+                            ) : (
+                              snap.items.map((item, idx) => {
+                                const s = summarizeItem(item);
+                                return (
+                                  <div
+                                    key={`${snap.id}-item-${idx}`}
+                                    className="pb-2.5 border-b border-white/[0.06] last:border-b-0 last:pb-0 text-[13.5px] leading-[1.55]"
+                                  >
+                                    <div className="text-[#8C999C] font-medium">
+                                      {s.title}
+                                    </div>
+                                    <div className="font-mono-code text-[#F1F5F4] break-all mt-0.5">
+                                      {s.target}
+                                    </div>
+                                    <div className="text-[#B0BCBE] mt-0.5">
+                                      {s.action}
+                                    </div>
                                   </div>
-                                  <div className="font-mono-code text-[#F1F5F4] break-all mt-0.5">
-                                    {s.target}
-                                  </div>
-                                  <div className="text-[#B0BCBE] mt-0.5">
-                                    {s.action}
-                                  </div>
-                                </div>
-                              );
-                            })}
+                                );
+                              })
+                            )}
                           </div>
                         )}
                       </div>
@@ -460,7 +528,7 @@ export function SafetyView({
                           {entry.item_summary}
                         </span>
                       </div>
-                      <div className="text-[#B0BCBE] mt-1 pl-2">
+                      <div className="text-[#B0BCBE] mt-1 pl-2 break-words">
                         {entry.detail}
                       </div>
                     </div>

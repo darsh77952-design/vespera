@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import {
   AlertTriangle,
   ArrowLeft,
@@ -76,6 +76,17 @@ export function ReviewView({
   const [showLocked, setShowLocked] = useState(false);
   const [expandedId, setExpandedId] = useState<string | null>(null);
   const [showAdvancedModal, setShowAdvancedModal] = useState(false);
+
+  useEffect(() => {
+    if (!showAdvancedModal) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        setShowAdvancedModal(false);
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [showAdvancedModal]);
 
   const selectedSet = useMemo(() => new Set(selectedIds), [selectedIds]);
 
@@ -412,15 +423,28 @@ export function ReviewView({
 
       {/* Advanced Tweak Confirmation Modal */}
       {showAdvancedModal && (
-        <div className="fixed inset-0 z-50 bg-black/60 flex items-center justify-center p-6">
-          <div className="w-full max-w-[540px] bg-[#161D1E] border border-white/[0.14] rounded-[6px] p-6 space-y-4">
-            <div className="flex items-start gap-3">
+        <div
+          className="fixed inset-0 z-50 bg-black/60 flex items-center justify-center p-6"
+          onClick={(e) => {
+            if (e.target === e.currentTarget) setShowAdvancedModal(false);
+          }}
+        >
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="advanced-modal-title"
+            className="w-full max-w-[540px] max-h-[calc(100vh-3rem)] flex flex-col bg-[#161D1E] border border-white/[0.14] rounded-[6px] p-6 gap-4"
+          >
+            <div className="flex items-start gap-3 shrink-0">
               <AlertTriangle
                 className="w-5 h-5 text-[#E06C65] shrink-0 mt-0.5"
                 strokeWidth={1.5}
               />
               <div>
-                <h3 className="text-[17px] font-semibold text-[#F1F5F4]">
+                <h3
+                  id="advanced-modal-title"
+                  className="text-[17px] font-semibold text-[#F1F5F4]"
+                >
                   Review Advanced tweaks before continuing
                 </h3>
                 <p className="text-[13.5px] leading-relaxed text-[#B0BCBE] mt-1">
@@ -429,7 +453,7 @@ export function ReviewView({
               </div>
             </div>
 
-            <div className="space-y-2 max-h-[200px] overflow-y-auto">
+            <div className="space-y-2 min-h-0 flex-1 overflow-y-auto">
               {advancedSelected.map((t) => (
                 <div key={t.id} className="slate-row px-3.5 py-2.5">
                   <div className="text-[14.5px] font-medium text-[#F1F5F4]">
@@ -442,7 +466,7 @@ export function ReviewView({
               ))}
             </div>
 
-            <div className="flex items-center justify-end gap-2 pt-2 border-t border-white/[0.08]">
+            <div className="flex items-center justify-end gap-2 pt-2 border-t border-white/[0.08] shrink-0">
               <button
                 type="button"
                 onClick={() => setShowAdvancedModal(false)}

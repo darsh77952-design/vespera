@@ -869,7 +869,8 @@
         "path": "SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\Multimedia\\SystemProfile\\Tasks\\Games",
         "name": "GPU Priority",
         "value_type": "REG_DWORD",
-        "value": "8"
+        "value": "8",
+        "compare": "gte"
       },
       {
         "kind": "registry",
@@ -877,7 +878,8 @@
         "path": "SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\Multimedia\\SystemProfile\\Tasks\\Games",
         "name": "Priority",
         "value_type": "REG_DWORD",
-        "value": "6"
+        "value": "6",
+        "compare": "gte"
       },
       {
         "kind": "registry",

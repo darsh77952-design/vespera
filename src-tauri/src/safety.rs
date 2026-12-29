@@ -1,17 +1,22 @@
 use std::fs;
-use std::path::PathBuf;
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use chrono::{DateTime, Duration, Utc};
 use serde::{Deserialize, Serialize};
 use winreg::enums::{
     HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, KEY_READ, KEY_WRITE, REG_BINARY, REG_DWORD, REG_QWORD,
-    REG_SZ,
+    REG_SZ, RegType,
 };
 use winreg::RegKey;
 use winreg::RegValue;
 
+use crate::catalog::{is_forbidden_registry_path, is_forbidden_service, is_valid_service_name};
 use crate::elevation::check_elevation;
 use crate::process::{run_hidden, run_powershell};
+
+static UNIQUE_COUNTER: AtomicU64 = AtomicU64::new(0);
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(tag = "kind", rename_all = "snake_case")]
@@ -107,8 +112,60 @@ pub struct VerificationActionResult {
     pub message: String,
 }
 
-fn ps_escape(s: &str) -> String {
-    s.replace('\'', "''")
+/// Escapes a string for safe embedding inside a PowerShell single-quoted literal `'...'`.
+/// Doubles ASCII apostrophe AND Unicode single-quote terminators recognized by PowerShell,
+/// and strips NUL bytes. Dollars, backticks, spaces, and other Unicode stay literal in single quotes.
+pub(crate) fn ps_escape(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for ch in s.chars() {
+        match ch {
+            '\'' | '\u{2018}' | '\u{2019}' | '\u{201A}' | '\u{201B}' => {
+                out.push(ch);
+                out.push(ch);
+            }
+            '\0' => {}
+            _ => out.push(ch),
+        }
+    }
+    out
+}
+
+pub(crate) fn write_file_atomic(path: &Path, contents: &[u8]) -> Result<(), String> {
+    let parent = path
+        .parent()
+        .ok_or_else(|| format!("Invalid target path without parent: {}", path.display()))?;
+    let seq = UNIQUE_COUNTER.fetch_add(1, Ordering::Relaxed);
+    let tmp_name = format!(
+        ".{}.{}.{}.tmp",
+        path.file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("vespera"),
+        std::process::id(),
+        seq
+    );
+    let tmp_path = parent.join(tmp_name);
+
+    let write_res = (|| -> std::io::Result<()> {
+        let mut f = fs::File::create(&tmp_path)?;
+        f.write_all(contents)?;
+        f.sync_all()?;
+        Ok(())
+    })();
+
+    if let Err(e) = write_res {
+        let _ = fs::remove_file(&tmp_path);
+        return Err(format!("Failed writing temp file {}: {e}", tmp_path.display()));
+    }
+
+    if let Err(e) = fs::rename(&tmp_path, path) {
+        let _ = fs::remove_file(&tmp_path);
+        return Err(format!(
+            "Failed atomically replacing {}: {e}",
+            path.display()
+        ));
+    }
+
+    Ok(())
 }
 
 fn is_valid_id(id: &str) -> bool {
@@ -182,7 +239,7 @@ fn open_hive(hive: &str) -> Result<RegKey, String> {
     }
 }
 
-fn bytes_to_hex(bytes: &[u8]) -> String {
+pub(crate) fn bytes_to_hex(bytes: &[u8]) -> String {
     bytes
         .iter()
         .map(|b| format!("{b:02X}"))
@@ -190,9 +247,12 @@ fn bytes_to_hex(bytes: &[u8]) -> String {
         .join("")
 }
 
-fn hex_to_bytes(hex: &str) -> Result<Vec<u8>, String> {
+pub(crate) fn hex_to_bytes(hex: &str) -> Result<Vec<u8>, String> {
     let clean = hex.trim();
-    if clean.len() % 2 != 0 {
+    if !clean.is_ascii() {
+        return Err("Invalid hex binary string: contains non-ASCII characters".to_string());
+    }
+    if !clean.len().is_multiple_of(2) {
         return Err("Invalid hex binary string length".to_string());
     }
     (0..clean.len())
@@ -204,12 +264,125 @@ fn hex_to_bytes(hex: &str) -> Result<Vec<u8>, String> {
         .collect()
 }
 
+fn decode_reg_raw(vtype: RegType, bytes: &[u8]) -> Result<(String, String), String> {
+    match vtype {
+        REG_DWORD => {
+            if bytes.len() < 4 {
+                return Err(format!(
+                    "Malformed REG_DWORD: expected 4 bytes, got {}",
+                    bytes.len()
+                ));
+            }
+            let mut buf = [0u8; 4];
+            buf.copy_from_slice(&bytes[..4]);
+            Ok(("REG_DWORD".to_string(), u32::from_le_bytes(buf).to_string()))
+        }
+        REG_QWORD => {
+            if bytes.len() < 8 {
+                return Err(format!(
+                    "Malformed REG_QWORD: expected 8 bytes, got {}",
+                    bytes.len()
+                ));
+            }
+            let mut buf = [0u8; 8];
+            buf.copy_from_slice(&bytes[..8]);
+            Ok(("REG_QWORD".to_string(), u64::from_le_bytes(buf).to_string()))
+        }
+        REG_SZ => {
+            if !bytes.len().is_multiple_of(2) {
+                return Err(format!(
+                    "Malformed REG_SZ: odd UTF-16 byte length {}",
+                    bytes.len()
+                ));
+            }
+            let (pairs, _) = bytes.as_chunks::<2>();
+            let units: Vec<u16> = pairs.iter().copied().map(u16::from_le_bytes).collect();
+            let trimmed = match units.iter().position(|&u| u == 0) {
+                Some(idx) => &units[..idx],
+                None => &units[..],
+            };
+            let s = String::from_utf16_lossy(trimmed);
+            Ok(("REG_SZ".to_string(), s))
+        }
+        REG_BINARY => Ok(("REG_BINARY".to_string(), bytes_to_hex(bytes))),
+        other => Ok((format!("{other:?}"), bytes_to_hex(bytes))),
+    }
+}
+
+#[cfg(test)]
+fn encode_reg_raw(value_type: &str, value_data: &str) -> Result<RegValue, String> {
+    match value_type {
+        "REG_DWORD" => {
+            let num: u32 = value_data
+                .parse()
+                .map_err(|e| format!("Invalid REG_DWORD value '{value_data}': {e}"))?;
+            Ok(RegValue {
+                bytes: num.to_le_bytes().to_vec(),
+                vtype: REG_DWORD,
+            })
+        }
+        "REG_QWORD" => {
+            let num: u64 = value_data
+                .parse()
+                .map_err(|e| format!("Invalid REG_QWORD value '{value_data}': {e}"))?;
+            Ok(RegValue {
+                bytes: num.to_le_bytes().to_vec(),
+                vtype: REG_QWORD,
+            })
+        }
+        "REG_SZ" => {
+            let mut bytes = Vec::with_capacity((value_data.len() + 1) * 2);
+            for unit in value_data.encode_utf16() {
+                bytes.extend_from_slice(&unit.to_le_bytes());
+            }
+            bytes.extend_from_slice(&0u16.to_le_bytes());
+            Ok(RegValue {
+                bytes,
+                vtype: REG_SZ,
+            })
+        }
+        "REG_BINARY" => Ok(RegValue {
+            bytes: hex_to_bytes(value_data)?,
+            vtype: REG_BINARY,
+        }),
+        other => Err(format!("Unsupported registry restore type: {other}")),
+    }
+}
+
+fn is_guid_segment(seg: &str) -> bool {
+    if seg.len() != 38 || !seg.starts_with('{') || !seg.ends_with('}') {
+        return false;
+    }
+    let inner = &seg[1..37];
+    inner.chars().enumerate().all(|(i, c)| match i {
+        8 | 13 | 18 | 23 => c == '-',
+        _ => c.is_ascii_hexdigit(),
+    })
+}
+
+/// For `(Default)` subkeys like `Software\Classes\CLSID\{GUID}\InprocServer32`,
+/// returns the parent `{GUID}` path so revert can delete it cleanly if completely empty.
+fn parent_clsid_guid_path(path: &str) -> Option<String> {
+    let clean = path.trim_matches('\\');
+    let parts: Vec<&str> = clean.split('\\').collect();
+    if parts.len() < 3 {
+        return None;
+    }
+    let clsid_marker = parts[parts.len() - 3];
+    let guid = parts[parts.len() - 2];
+    if clsid_marker.eq_ignore_ascii_case("CLSID") && is_guid_segment(guid) {
+        Some(parts[..parts.len() - 1].join("\\"))
+    } else {
+        None
+    }
+}
+
 /// Read-only capture of a registry value's exact pre-change state.
 pub fn capture_registry_state(hive: &str, path: &str, name: &str) -> Result<SnapshotItem, String> {
     let root = open_hive(hive)?;
     let key = match root.open_subkey_with_flags(path, KEY_READ) {
         Ok(k) => k,
-        Err(_) => {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
             return Ok(SnapshotItem::Registry {
                 hive: hive.to_uppercase(),
                 path: path.to_string(),
@@ -219,31 +392,24 @@ pub fn capture_registry_state(hive: &str, path: &str, name: &str) -> Result<Snap
                 value_data: None,
             });
         }
+        Err(e) => {
+            return Err(format!(
+                "Failed to read registry key {hive}\\{path}: {e}"
+            ));
+        }
     };
 
     match key.get_raw_value(name) {
         Ok(raw) => {
             let (value_type, value_data) = match raw.vtype {
-                REG_DWORD => {
-                    let mut buf = [0u8; 4];
-                    if raw.bytes.len() >= 4 {
-                        buf.copy_from_slice(&raw.bytes[..4]);
-                    }
-                    ("REG_DWORD".to_string(), u32::from_le_bytes(buf).to_string())
-                }
-                REG_QWORD => {
-                    let mut buf = [0u8; 8];
-                    if raw.bytes.len() >= 8 {
-                        buf.copy_from_slice(&raw.bytes[..8]);
-                    }
-                    ("REG_QWORD".to_string(), u64::from_le_bytes(buf).to_string())
-                }
                 REG_SZ => {
-                    let s: String = key.get_value(name).unwrap_or_default();
+                    let s: String = key
+                        .get_value(name)
+                        .or_else(|_| decode_reg_raw(raw.vtype, &raw.bytes).map(|(_, v)| v))
+                        .unwrap_or_default();
                     ("REG_SZ".to_string(), s)
                 }
-                REG_BINARY => ("REG_BINARY".to_string(), bytes_to_hex(&raw.bytes)),
-                other => (format!("{other:?}"), bytes_to_hex(&raw.bytes)),
+                _ => decode_reg_raw(raw.vtype, &raw.bytes)?,
             };
 
             Ok(SnapshotItem::Registry {
@@ -255,7 +421,7 @@ pub fn capture_registry_state(hive: &str, path: &str, name: &str) -> Result<Snap
                 value_data: Some(value_data),
             })
         }
-        Err(_) => Ok(SnapshotItem::Registry {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(SnapshotItem::Registry {
             hive: hive.to_uppercase(),
             path: path.to_string(),
             name: name.to_string(),
@@ -263,11 +429,17 @@ pub fn capture_registry_state(hive: &str, path: &str, name: &str) -> Result<Snap
             value_type: None,
             value_data: None,
         }),
+        Err(e) => Err(format!(
+            "Failed to read registry value {hive}\\{path} -> {name}: {e}"
+        )),
     }
 }
 
 /// Read-only capture of a Windows service's exact startup type via registry.
 pub fn capture_service_state(service_name: &str) -> Result<SnapshotItem, String> {
+    if !is_valid_service_name(service_name) {
+        return Err(format!("Invalid service name '{service_name}'"));
+    }
     let hklm = RegKey::predef(HKEY_LOCAL_MACHINE);
     let path = format!(r"SYSTEM\CurrentControlSet\Services\{service_name}");
     let key = hklm
@@ -299,9 +471,12 @@ pub fn capture_dns_state(interface_alias: &str) -> Result<SnapshotItem, String> 
         r#"$ErrorActionPreference = 'SilentlyContinue'
 $dns = Get-DnsClientServerAddress -InterfaceAlias '{alias_esc}' -AddressFamily IPv4
 $iface = Get-NetAdapter -Name '{alias_esc}'
-$regPath = "HKLM:\SYSTEM\CurrentControlSet\Services\Tcpip\Parameters\Interfaces\$($iface.InterfaceGuid)"
-$ns = (Get-ItemProperty -Path $regPath -Name NameServer -ErrorAction SilentlyContinue).NameServer
-$isDhcp = [string]::IsNullOrWhiteSpace($ns)
+$isDhcp = $true
+if ($iface -and $iface.InterfaceGuid) {{
+    $regPath = "HKLM:\SYSTEM\CurrentControlSet\Services\Tcpip\Parameters\Interfaces\$($iface.InterfaceGuid)"
+    $ns = (Get-ItemProperty -LiteralPath $regPath -Name NameServer -ErrorAction SilentlyContinue).NameServer
+    $isDhcp = [string]::IsNullOrWhiteSpace($ns)
+}}
 [ordered]@{{
     dhcp = $isDhcp
     servers = @($dns.ServerAddresses)
@@ -364,10 +539,11 @@ pub fn capture_powercfg_state(setting: &str) -> Result<SnapshotItem, String> {
 }
 
 fn parse_powercfg_ac_index(output: &str) -> Option<String> {
+    // Prefer explicit English label first.
     for line in output.lines() {
         let trimmed = line.trim();
         if trimmed.to_lowercase().contains("current ac power setting index") {
-            if let Some(hex_part) = trimmed.split(':').nth(1) {
+            if let Some(hex_part) = trimmed.rsplit(':').next() {
                 let clean = hex_part.trim().trim_start_matches("0x").trim_start_matches("0X");
                 if let Ok(val) = u32::from_str_radix(clean, 16) {
                     return Some(val.to_string());
@@ -375,7 +551,48 @@ fn parse_powercfg_ac_index(output: &str) -> Option<String> {
             }
         }
     }
+    // Locale-independent fallback: in `powercfg /query`, only AC/DC current index lines carry `: 0x<hex>`.
+    for line in output.lines() {
+        let trimmed = line.trim();
+        if let Some(after_colon) = trimmed.rsplit(':').next() {
+            let token = after_colon.trim();
+            if token.starts_with("0x") || token.starts_with("0X") {
+                let hex = &token[2..];
+                if !hex.is_empty() && hex.chars().all(|c| c.is_ascii_hexdigit()) {
+                    if let Ok(val) = u32::from_str_radix(hex, 16) {
+                        return Some(val.to_string());
+                    }
+                }
+            }
+        }
+    }
     None
+}
+
+fn is_guid(s: &str) -> bool {
+    s.len() == 36
+        && s.chars().enumerate().all(|(i, c)| match i {
+            8 | 13 | 18 | 23 => c == '-',
+            _ => c.is_ascii_hexdigit(),
+        })
+}
+
+fn validate_powercfg_value(setting: &str, value: &str) -> Result<(), String> {
+    let trimmed = value.trim();
+    match setting {
+        "active_scheme" => {
+            if is_guid(trimmed) {
+                Ok(())
+            } else {
+                Err(format!("Invalid power scheme GUID: '{trimmed}'"))
+            }
+        }
+        "usb_selective_suspend_ac" | "pcie_aspm_ac" => trimmed
+            .parse::<u32>()
+            .map(|_| ())
+            .map_err(|e| format!("Invalid powercfg index '{trimmed}' for {setting}: {e}")),
+        other => Err(format!("Unsupported powercfg setting: {other}")),
+    }
 }
 
 fn parse_powercfg_scheme_guid(output: &str) -> Option<String> {
@@ -431,9 +648,11 @@ pub fn read_powercfg_value(setting: &str) -> Result<String, String> {
 }
 
 pub fn apply_powercfg_value(setting: &str, value: &str) -> Result<(), String> {
+    validate_powercfg_value(setting, value)?;
+    let trimmed = value.trim();
     match setting {
         "active_scheme" => {
-            run_hidden("powercfg.exe", &["/setactive", value])?;
+            run_hidden("powercfg.exe", &["/setactive", trimmed])?;
             Ok(())
         }
         "usb_selective_suspend_ac" => {
@@ -444,7 +663,7 @@ pub fn apply_powercfg_value(setting: &str, value: &str) -> Result<(), String> {
                     "SCHEME_CURRENT",
                     "2a737441-1930-4402-8d77-b2bebba308a3",
                     "48e6b7a6-50f5-4782-a5d4-53bb8f07e226",
-                    value,
+                    trimmed,
                 ],
             )?;
             run_hidden("powercfg.exe", &["/setactive", "SCHEME_CURRENT"])?;
@@ -458,7 +677,7 @@ pub fn apply_powercfg_value(setting: &str, value: &str) -> Result<(), String> {
                     "SCHEME_CURRENT",
                     "501a4d13-42af-4429-9fd1-a8218c268e20",
                     "ee12f906-d277-404b-b6da-e5fa1a576df5",
-                    value,
+                    trimmed,
                 ],
             )?;
             run_hidden("powercfg.exe", &["/setactive", "SCHEME_CURRENT"])?;
@@ -468,29 +687,42 @@ pub fn apply_powercfg_value(setting: &str, value: &str) -> Result<(), String> {
     }
 }
 
-fn save_snapshot(snapshot: &Snapshot) -> Result<PathBuf, String> {
-    ensure_storage_dirs()?;
-    let path = snapshots_dir()?.join(&snapshot.file_name);
+fn save_snapshot_in_dir(dir: &Path, snapshot: &Snapshot) -> Result<PathBuf, String> {
+    if snapshot.file_name.is_empty()
+        || snapshot.file_name.contains('/')
+        || snapshot.file_name.contains('\\')
+        || snapshot.file_name.contains("..")
+    {
+        return Err("Invalid snapshot file name".to_string());
+    }
+    fs::create_dir_all(dir).map_err(|e| format!("Failed to create snapshots directory: {e}"))?;
+    let path = dir.join(&snapshot.file_name);
     let json = serde_json::to_string_pretty(snapshot)
         .map_err(|e| format!("Failed to serialize snapshot: {e}"))?;
-    fs::write(&path, json).map_err(|e| format!("Failed to write snapshot file: {e}"))?;
+    write_file_atomic(&path, json.as_bytes())?;
     Ok(path)
 }
 
-pub fn capture_snapshot(
+fn save_snapshot(snapshot: &Snapshot) -> Result<PathBuf, String> {
+    ensure_storage_dirs()?;
+    save_snapshot_in_dir(&snapshots_dir()?, snapshot)
+}
+
+pub(crate) fn build_snapshot(
     label: String,
     dry_run: bool,
     simulated: bool,
     restore_point_seq: Option<u32>,
     items: Vec<SnapshotItem>,
-) -> Result<Snapshot, String> {
+) -> Snapshot {
     let now = Utc::now();
     let stamp = now.format("%Y%m%d_%H%M%S").to_string();
-    let short_id = format!("{:06x}", (now.timestamp_subsec_micros()) & 0xFF_FFFF);
+    let seq = UNIQUE_COUNTER.fetch_add(1, Ordering::Relaxed);
+    let short_id = format!("{:06x}", (now.timestamp_subsec_micros() ^ seq as u32) & 0xFF_FFFF);
     let id = format!("{stamp}_{short_id}");
     let file_name = format!("snapshot_{id}.json");
 
-    let snapshot = Snapshot {
+    Snapshot {
         id,
         file_name,
         created_at: now.to_rfc3339(),
@@ -500,8 +732,17 @@ pub fn capture_snapshot(
         tweak_count: items.len(),
         restore_point_seq,
         items,
-    };
+    }
+}
 
+pub fn capture_snapshot(
+    label: String,
+    dry_run: bool,
+    simulated: bool,
+    restore_point_seq: Option<u32>,
+    items: Vec<SnapshotItem>,
+) -> Result<Snapshot, String> {
+    let snapshot = build_snapshot(label, dry_run, simulated, restore_point_seq, items);
     save_snapshot(&snapshot)?;
     Ok(snapshot)
 }
@@ -625,6 +866,88 @@ pub fn describe_revert_item(item: &SnapshotItem) -> (String, String) {
     }
 }
 
+fn delete_missing_registry_entry(root: &RegKey, path: &str, name: &str) -> Result<String, String> {
+    if name.is_empty() {
+        let key = match root.open_subkey_with_flags(path, KEY_READ) {
+            Ok(k) => k,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                return Ok("Subkey already absent — nothing to delete".to_string());
+            }
+            Err(e) => {
+                return Err(format!("Failed to inspect subkey '{path}' for cleanup: {e}"));
+            }
+        };
+
+        let has_subkeys = key.enum_keys().next().is_some();
+        let has_named_values = key
+            .enum_values()
+            .filter_map(|v| v.ok())
+            .any(|(vname, _)| !vname.is_empty());
+
+        drop(key);
+
+        if has_subkeys || has_named_values {
+            let rw = root
+                .open_subkey_with_flags(path, KEY_WRITE)
+                .map_err(|e| format!("Failed to open subkey '{path}' to clear (Default): {e}"))?;
+            match rw.delete_value("") {
+                Ok(()) => Ok("Cleared (Default) value; preserved existing sibling keys/values".to_string()),
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                    Ok("(Default) value already absent — preserved sibling keys/values".to_string())
+                }
+                Err(e) => Err(format!("Failed to delete (Default) value in '{path}': {e}")),
+            }
+        } else {
+            match root.delete_subkey(path) {
+                Ok(()) => {}
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                    return Ok("Subkey already absent — nothing to delete".to_string());
+                }
+                Err(e) => {
+                    return Err(format!("Failed to delete subkey '{path}': {e}"));
+                }
+            }
+
+            let mut cleaned_parent = false;
+            if let Some(parent_path) = parent_clsid_guid_path(path) {
+                if let Ok(parent_key) = root.open_subkey_with_flags(&parent_path, KEY_READ) {
+                    let parent_empty = parent_key.enum_keys().next().is_none()
+                        && parent_key.enum_values().next().is_none();
+                    drop(parent_key);
+                    if parent_empty {
+                        if let Ok(()) = root.delete_subkey(&parent_path) {
+                            cleaned_parent = true;
+                        }
+                    }
+                }
+            }
+
+            if cleaned_parent {
+                Ok("Deleted subkey and empty parent CLSID key cleanly (was absent beforehand)".to_string())
+            } else {
+                Ok("Deleted subkey cleanly (was absent beforehand)".to_string())
+            }
+        }
+    } else {
+        let key = match root.open_subkey_with_flags(path, KEY_WRITE) {
+            Ok(k) => k,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                return Ok("Key already absent — nothing to delete".to_string());
+            }
+            Err(e) => {
+                return Err(format!("Failed to open registry key '{path}' for delete: {e}"));
+            }
+        };
+        match key.delete_value(name) {
+            Ok(()) => Ok("Deleted value cleanly (was absent beforehand)".to_string()),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                Ok("Value already absent — nothing to delete".to_string())
+            }
+            Err(e) => Err(format!("Failed to delete value '{name}' in '{path}': {e}")),
+        }
+    }
+}
+
 fn apply_revert_item(item: &SnapshotItem) -> Result<String, String> {
     match item {
         SnapshotItem::Registry {
@@ -635,17 +958,12 @@ fn apply_revert_item(item: &SnapshotItem) -> Result<String, String> {
             value_type,
             value_data,
         } => {
+            if is_forbidden_registry_path(path) {
+                return Err(format!("Blocked by safety guardrail: {hive}\\{path}"));
+            }
             let root = open_hive(hive)?;
             if !existed {
-                if name.is_empty() {
-                    let _ = root.delete_subkey(path);
-                    return Ok("Deleted subkey cleanly (was absent beforehand)".to_string());
-                }
-                if let Ok(key) = root.open_subkey_with_flags(path, KEY_WRITE) {
-                    let _ = key.delete_value(name);
-                    return Ok("Deleted value cleanly (was absent beforehand)".to_string());
-                }
-                return Ok("Key already absent — nothing to delete".to_string());
+                return delete_missing_registry_entry(&root, path, name);
             }
 
             let (key, _) = root
@@ -690,6 +1008,12 @@ fn apply_revert_item(item: &SnapshotItem) -> Result<String, String> {
             name,
             original_start_type,
         } => {
+            if !is_valid_service_name(name) {
+                return Err(format!("Invalid service name '{name}'"));
+            }
+            if is_forbidden_service(name) {
+                return Err(format!("Blocked by safety guardrail: service {name}"));
+            }
             let sc_mode = match original_start_type.as_str() {
                 "Automatic" => "auto",
                 "AutomaticDelayedStart" => "delayed-auto",
@@ -705,6 +1029,9 @@ fn apply_revert_item(item: &SnapshotItem) -> Result<String, String> {
             dhcp,
             servers,
         } => {
+            if !*dhcp && servers.is_empty() {
+                return Err("Cannot restore static DNS with an empty server list".to_string());
+            }
             let alias_esc = ps_escape(interface_alias);
             let script = if *dhcp {
                 format!(
@@ -752,21 +1079,16 @@ fn apply_revert_item(item: &SnapshotItem) -> Result<String, String> {
     }
 }
 
-pub fn revert_snapshot(id: &str, dry_run: bool) -> Result<RevertReport, String> {
-    let path = find_snapshot_path(id)?;
-    let raw = fs::read_to_string(&path).map_err(|e| format!("Failed to read snapshot: {e}"))?;
-    let snapshot: Snapshot =
-        serde_json::from_str(&raw).map_err(|e| format!("Failed to parse snapshot JSON: {e}"))?;
-
-    if !dry_run && !check_elevation().is_elevated {
-        return Err(
-            "Administrator privileges are required to perform a live revert. Use Dry-Run mode to inspect the revert plan."
-                .to_string(),
-        );
-    }
-
-    let mut entries = Vec::with_capacity(snapshot.items.len());
-    for item in &snapshot.items {
+pub(crate) fn revert_items_with<F>(
+    items: &[SnapshotItem],
+    dry_run: bool,
+    mut apply_fn: F,
+) -> Vec<RevertEntry>
+where
+    F: FnMut(&SnapshotItem) -> Result<String, String>,
+{
+    let mut entries = Vec::with_capacity(items.len());
+    for item in items {
         let (summary, plan) = describe_revert_item(item);
         if dry_run {
             entries.push(RevertEntry {
@@ -775,7 +1097,7 @@ pub fn revert_snapshot(id: &str, dry_run: bool) -> Result<RevertReport, String> 
                 detail: plan,
             });
         } else {
-            match apply_revert_item(item) {
+            match apply_fn(item) {
                 Ok(detail) => entries.push(RevertEntry {
                     status: "OK".to_string(),
                     item_summary: summary,
@@ -789,6 +1111,23 @@ pub fn revert_snapshot(id: &str, dry_run: bool) -> Result<RevertReport, String> 
             }
         }
     }
+    entries
+}
+
+pub fn revert_snapshot(id: &str, dry_run: bool) -> Result<RevertReport, String> {
+    let path = find_snapshot_path(id)?;
+    let raw = fs::read_to_string(&path).map_err(|e| format!("Failed to read snapshot: {e}"))?;
+    let snapshot: Snapshot =
+        serde_json::from_str(&raw).map_err(|e| format!("Failed to parse snapshot JSON: {e}"))?;
+
+    if !dry_run && !check_elevation().is_elevated {
+        return Err(
+            "Administrator privileges are required to perform a live revert. Use Dry-Run mode to inspect the revert plan."
+                .to_string(),
+        );
+    }
+
+    let entries = revert_items_with(&snapshot.items, dry_run, apply_revert_item);
 
     Ok(RevertReport {
         snapshot_id: snapshot.id,
@@ -843,7 +1182,7 @@ pub fn save_pending_verification(pending: &PendingVerification) -> Result<(), St
     let path = pending_verification_path()?;
     let json = serde_json::to_string_pretty(pending)
         .map_err(|e| format!("Failed to serialize pending verification: {e}"))?;
-    fs::write(&path, json).map_err(|e| format!("Failed to write pending_verification.json: {e}"))?;
+    write_file_atomic(&path, json.as_bytes())?;
     Ok(())
 }
 
@@ -1255,5 +1594,194 @@ mod tests {
         let hex = bytes_to_hex(&data);
         assert_eq!(hex, "007FA5FF");
         assert_eq!(hex_to_bytes(&hex).unwrap(), data);
+        assert_eq!(hex_to_bytes("").unwrap(), Vec::<u8>::new());
+    }
+
+    #[test]
+    fn hex_to_bytes_rejects_odd_length_and_non_ascii_without_panic() {
+        assert!(hex_to_bytes("ABC").is_err());
+        assert!(hex_to_bytes("éé").is_err());
+        assert!(hex_to_bytes("日本語").is_err());
+        assert!(hex_to_bytes("ZZ").is_err());
+    }
+
+    #[test]
+    fn ps_escape_handles_spaces_quotes_unicode_dollars_backticks_and_nul() {
+        assert_eq!(ps_escape("Wi-Fi"), "Wi-Fi");
+        assert_eq!(ps_escape("O'Brien's Wi-Fi"), "O''Brien''s Wi-Fi");
+        assert_eq!(ps_escape("Darsh’s Café"), "Darsh’’s Café");
+        assert_eq!(ps_escape("a‘b‚c‛d"), "a‘‘b‚‚c‛‛d");
+        assert_eq!(ps_escape("$(Remove-Item x) `n"), "$(Remove-Item x) `n");
+        assert_eq!(ps_escape("clean\0name"), "cleanname");
+    }
+
+    #[test]
+    fn registry_raw_roundtrip_dword_qword_sz_binary_and_unicode() {
+        let cases = [
+            ("REG_DWORD", "0"),
+            ("REG_DWORD", "2147483649"),
+            ("REG_DWORD", "4294967295"),
+            ("REG_QWORD", "0"),
+            ("REG_QWORD", "18446744073709551615"),
+            ("REG_SZ", ""),
+            ("REG_SZ", "100"),
+            ("REG_SZ", r"C:\Users\O'Brien $Test\`Café`\日本語"),
+            ("REG_BINARY", ""),
+            ("REG_BINARY", "00017FA5FF"),
+        ];
+        for (vt, vd) in cases {
+            let encoded = encode_reg_raw(vt, vd).expect("encode must succeed");
+            let (dec_t, dec_v) = decode_reg_raw(encoded.vtype, &encoded.bytes).expect("decode must succeed");
+            assert_eq!(dec_t, vt);
+            assert_eq!(dec_v, vd);
+        }
+    }
+
+    #[test]
+    fn registry_decode_rejects_truncated_dword_and_qword() {
+        assert!(decode_reg_raw(REG_DWORD, &[1, 2]).is_err());
+        assert!(decode_reg_raw(REG_QWORD, &[1, 2, 3, 4]).is_err());
+        assert!(decode_reg_raw(REG_SZ, &[0x41]).is_err());
+    }
+
+    #[test]
+    fn default_subkey_parent_clsid_cleanup_logic() {
+        let ctx_menu = r"Software\Classes\CLSID\{86ca1aa0-34aa-4e8b-a509-50c905bae2a2}\InprocServer32";
+        assert_eq!(
+            parent_clsid_guid_path(ctx_menu).as_deref(),
+            Some(r"Software\Classes\CLSID\{86ca1aa0-34aa-4e8b-a509-50c905bae2a2}")
+        );
+        // Non-CLSID or missing GUID must NOT return a parent to delete
+        assert_eq!(parent_clsid_guid_path(r"Software\Classes\CLSID"), None);
+        assert_eq!(parent_clsid_guid_path(r"SOFTWARE\Microsoft\Windows\CurrentVersion"), None);
+        assert_eq!(parent_clsid_guid_path(r"Software\Classes\CLSID\NotAGuid\InprocServer32"), None);
+
+        let (summary, desc) = describe_revert_item(&SnapshotItem::Registry {
+            hive: "HKCU".to_string(),
+            path: ctx_menu.to_string(),
+            name: String::new(),
+            existed: false,
+            value_type: None,
+            value_data: None,
+        });
+        assert!(summary.contains("(Default)"));
+        assert!(desc.contains("Delete subkey"));
+    }
+
+    #[test]
+    fn powercfg_parser_english_and_non_english_and_validation() {
+        let en = "Subgroup GUID: 2a737441\n  Possible Setting Index: 000\n  Current AC Power Setting Index: 0x00000001\n  Current DC Power Setting Index: 0x00000001";
+        assert_eq!(parse_powercfg_ac_index(en).as_deref(), Some("1"));
+
+        let de = "Untergruppen-GUID: 2a737441\n  Möglicher Einstellungswert: 000\n  Index der aktuellen Wechselstromeinstellung: 0x00000002\n  Index der aktuellen Gleichstromeinstellung: 0x00000000";
+        assert_eq!(parse_powercfg_ac_index(de).as_deref(), Some("2"));
+
+        assert!(validate_powercfg_value("active_scheme", "8c5e7fda-e8bf-4a96-9a85-a6e23a8c635c").is_ok());
+        assert!(validate_powercfg_value("active_scheme", "/delete").is_err());
+        assert!(validate_powercfg_value("usb_selective_suspend_ac", "0").is_ok());
+        assert!(validate_powercfg_value("usb_selective_suspend_ac", "not_a_number").is_err());
+    }
+
+    #[test]
+    fn revert_items_partial_failure_and_untouched_items_never_abort() {
+        let items = vec![
+            SnapshotItem::Registry {
+                hive: "HKCU".to_string(),
+                path: r"SOFTWARE\Example".to_string(),
+                name: "Item1".to_string(),
+                existed: true,
+                value_type: Some("REG_DWORD".to_string()),
+                value_data: Some("1".to_string()),
+            },
+            SnapshotItem::Service {
+                name: "Spooler".to_string(),
+                original_start_type: "Automatic".to_string(),
+            },
+            SnapshotItem::Registry {
+                hive: "HKCU".to_string(),
+                path: r"SOFTWARE\Example".to_string(),
+                name: "UntouchedNew".to_string(),
+                existed: false,
+                value_type: None,
+                value_data: None,
+            },
+        ];
+
+        let mut call_idx = 0usize;
+        let report = revert_items_with(&items, false, |_item| {
+            call_idx += 1;
+            if call_idx == 2 {
+                Err("Simulated transient service error".to_string())
+            } else {
+                Ok("Restored OK".to_string())
+            }
+        });
+        assert_eq!(report.len(), 3);
+        assert_eq!(report[0].status, "OK");
+        assert_eq!(report[1].status, "ERROR");
+        assert_eq!(report[2].status, "OK");
+
+        // Dry-run never invokes apply_fn
+        let mut called = false;
+        let dry = revert_items_with(&items, true, |_| {
+            called = true;
+            Ok("should not run".to_string())
+        });
+        assert!(!called);
+        assert!(dry.iter().all(|e| e.status == "DRY-RUN"));
+
+        // Empty snapshot (0 items) returns cleanly
+        assert!(revert_items_with(&[], false, |_| Ok("x".to_string())).is_empty());
+    }
+
+    #[test]
+    fn atomic_snapshot_save_load_and_cleanup_in_temp_dir() {
+        let seq = UNIQUE_COUNTER.fetch_add(1, Ordering::Relaxed);
+        let dir = std::env::temp_dir().join(format!(
+            "vespera_safety_test_{}_{}_O'Brien $Test",
+            std::process::id(),
+            seq
+        ));
+        let snap = build_snapshot(
+            "Temp Test".to_string(),
+            true,
+            true,
+            Some(7),
+            vec![SnapshotItem::Registry {
+                hive: "HKCU".to_string(),
+                path: r"SOFTWARE\Vespera\UnitTest".to_string(),
+                name: "UnicodeCafé".to_string(),
+                existed: true,
+                value_type: Some("REG_SZ".to_string()),
+                value_data: Some("O'Brien $1 `ok` 日本語".to_string()),
+            }],
+        );
+        let saved = save_snapshot_in_dir(&dir, &snap).expect("atomic save must succeed");
+        let loaded: Snapshot =
+            serde_json::from_str(&fs::read_to_string(&saved).unwrap()).expect("valid JSON");
+        assert_eq!(loaded.id, snap.id);
+        assert_eq!(loaded.items, snap.items);
+        let _ = fs::remove_dir_all(&dir);
+
+        // Two rapid snapshots never collide
+        let s1 = build_snapshot("A".to_string(), true, true, None, vec![]);
+        let s2 = build_snapshot("B".to_string(), true, true, None, vec![]);
+        assert_ne!(s1.id, s2.id);
+
+        // Path traversal in file_name rejected
+        let mut bad = s1;
+        bad.file_name = r"..\evil.json".to_string();
+        assert!(save_snapshot_in_dir(&dir, &bad).is_err());
+    }
+
+    #[test]
+    fn service_name_validation_blocks_traversal_and_flags() {
+        assert!(is_valid_service_name("Spooler"));
+        assert!(is_valid_service_name("DiagTrack"));
+        assert!(!is_valid_service_name(""));
+        assert!(!is_valid_service_name("../WinDefend"));
+        assert!(!is_valid_service_name(r"..\..\SOFTWARE\Test"));
+        assert!(!is_valid_service_name("-delete"));
+        assert!(!is_valid_service_name("foo\0bar"));
     }
 }

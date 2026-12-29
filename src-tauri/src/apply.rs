@@ -1,22 +1,25 @@
 use std::collections::HashMap;
-use std::fs;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use chrono::Utc;
 use serde::{Deserialize, Serialize};
-use winreg::enums::{HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE};
-use winreg::RegKey;
+use winreg::enums::{HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, REG_BINARY};
+use winreg::{RegKey, RegValue};
 
 use crate::catalog::{
-    evaluate_catalog, is_forbidden_registry_path, is_forbidden_service, ProfileContext,
-    QuestionnaireAnswers, TweakAction,
+    evaluate_catalog, is_forbidden_registry_path, is_forbidden_service, is_valid_service_name,
+    ProfileContext, QuestionnaireAnswers, TweakAction,
 };
 use crate::elevation::check_elevation;
 use crate::process::run_hidden;
 use crate::safety::{
     apply_powercfg_value, capture_powercfg_state, capture_registry_state, capture_service_state,
-    capture_snapshot, create_restore_point, ensure_storage_dirs, get_last_boot_time, logs_dir,
-    read_action_diff_bridge, save_pending_verification, PendingVerification, SnapshotItem,
+    capture_snapshot, create_restore_point, ensure_storage_dirs, get_last_boot_time, hex_to_bytes,
+    logs_dir, read_action_diff_bridge, save_pending_verification, write_file_atomic,
+    PendingVerification, Snapshot, SnapshotItem,
 };
+
+static LOG_COUNTER: AtomicU64 = AtomicU64::new(0);
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ApplyLogEntry {
@@ -87,11 +90,23 @@ fn execute_action(action: &TweakAction, override_value: Option<&str>) -> Result<
                     key.set_value(name, &effective_val)
                         .map_err(|e| format!("Failed writing REG_SZ: {e}"))?;
                 }
+                "REG_BINARY" => {
+                    let bytes = hex_to_bytes(effective_val)?;
+                    let rv = RegValue {
+                        bytes,
+                        vtype: REG_BINARY,
+                    };
+                    key.set_raw_value(name, &rv)
+                        .map_err(|e| format!("Failed writing REG_BINARY: {e}"))?;
+                }
                 other => return Err(format!("Unsupported registry value type: {other}")),
             }
             Ok(format!("Wrote {value_type} = {effective_val}"))
         }
         TweakAction::Service { name, start_type } => {
+            if !is_valid_service_name(name) {
+                return Err(format!("Invalid service name '{name}'"));
+            }
             if is_forbidden_service(name) {
                 return Err(format!("Blocked by safety guardrail: service {name}"));
             }
@@ -124,11 +139,14 @@ fn capture_action_snapshot(action: &TweakAction) -> Result<SnapshotItem, String>
 
 fn write_log_file(report: &ApplyReport) -> Result<String, String> {
     ensure_storage_dirs()?;
-    let stamp = Utc::now().format("%Y%m%d_%H%M%S").to_string();
-    let path = logs_dir()?.join(format!("apply_{stamp}.log"));
+    let now = Utc::now();
+    let stamp = now.format("%Y%m%d_%H%M%S").to_string();
+    let seq = LOG_COUNTER.fetch_add(1, Ordering::Relaxed);
+    let short_id = format!("{:06x}", (now.timestamp_subsec_micros() ^ seq as u32) & 0xFF_FFFF);
+    let path = logs_dir()?.join(format!("apply_{stamp}_{short_id}.log"));
 
     let mut lines = vec![
-        format!("Vespera Execution Log ({})", Utc::now().to_rfc3339()),
+        format!("Vespera Execution Log ({})", now.to_rfc3339()),
         format!(
             "Mode: {}",
             if report.dry_run { "DRY-RUN" } else { "LIVE" }
@@ -154,9 +172,99 @@ fn write_log_file(report: &ApplyReport) -> Result<String, String> {
         ));
     }
 
-    fs::write(&path, lines.join("\n"))
+    write_file_atomic(&path, lines.join("\n").as_bytes())
         .map_err(|e| format!("Failed to write execution log: {e}"))?;
     Ok(path.to_string_lossy().to_string())
+}
+
+type PendingAction<'a> = (&'a str, &'a str, bool, &'a TweakAction, String, String, Option<String>);
+
+#[allow(clippy::too_many_arguments)]
+fn run_live_actions_with<FC, FR, FS, FE>(
+    selected_count: usize,
+    pending_actions: Vec<PendingAction<'_>>,
+    entries: &mut Vec<ApplyLogEntry>,
+    applied_count: &mut usize,
+    error_count: &mut usize,
+    reboot_required: &mut bool,
+    mut capture_fn: FC,
+    mut restore_point_fn: FR,
+    mut save_snapshot_fn: FS,
+    mut exec_fn: FE,
+) -> Result<(Option<Snapshot>, Option<u32>), String>
+where
+    FC: FnMut(&TweakAction) -> Result<SnapshotItem, String>,
+    FR: FnMut(&str) -> Result<u32, String>,
+    FS: FnMut(String, Option<u32>, Vec<SnapshotItem>) -> Result<Snapshot, String>,
+    FE: FnMut(&TweakAction, Option<&str>) -> Result<String, String>,
+{
+    // Capture pre-change state for every pending action FIRST.
+    // Never mutate an action whose pre-change state could not be captured!
+    let mut capturable_actions = Vec::with_capacity(pending_actions.len());
+    let mut snapshot_items = Vec::with_capacity(pending_actions.len());
+
+    for item in pending_actions {
+        let (id, name, _needs_reboot, action, target, _diff_text, _override_val) = &item;
+        match capture_fn(action) {
+            Ok(snap_item) => {
+                snapshot_items.push(snap_item);
+                capturable_actions.push(item);
+            }
+            Err(err) => {
+                *error_count += 1;
+                entries.push(ApplyLogEntry {
+                    status: "ERROR".to_string(),
+                    tweak_id: (*id).to_string(),
+                    tweak_name: (*name).to_string(),
+                    target: target.clone(),
+                    detail: format!("Skipped (failed to capture pre-change snapshot): {err}"),
+                });
+            }
+        }
+    }
+
+    if capturable_actions.is_empty() {
+        return Ok((None, None));
+    }
+
+    let restore_point_seq = restore_point_fn("Vespera Pre-Optimization").ok();
+
+    // Persist the pre-change snapshot BEFORE executing any mutation.
+    let snapshot = save_snapshot_fn(
+        format!("Pre-Apply ({selected_count} tweak(s))"),
+        restore_point_seq,
+        snapshot_items,
+    )?;
+
+    for (id, name, needs_reboot, action, target, diff_text, override_val) in capturable_actions {
+        match exec_fn(action, override_val.as_deref()) {
+            Ok(res) => {
+                if needs_reboot {
+                    *reboot_required = true;
+                }
+                *applied_count += 1;
+                entries.push(ApplyLogEntry {
+                    status: "OK".to_string(),
+                    tweak_id: id.to_string(),
+                    tweak_name: name.to_string(),
+                    target,
+                    detail: format!("{diff_text} ({res})"),
+                });
+            }
+            Err(err) => {
+                *error_count += 1;
+                entries.push(ApplyLogEntry {
+                    status: "ERROR".to_string(),
+                    tweak_id: id.to_string(),
+                    tweak_name: name.to_string(),
+                    target,
+                    detail: err,
+                });
+            }
+        }
+    }
+
+    Ok((Some(snapshot), restore_point_seq))
 }
 
 pub fn execute_tweaks(
@@ -206,13 +314,24 @@ pub fn execute_tweaks(
     let mut reboot_required = false;
 
     // Track which actions are eligible & not already applied
-    let mut pending_actions: Vec<(&str, &str, bool, &TweakAction, String, String, Option<String>)> =
-        Vec::new();
+    type PendingAction<'a> = (
+        &'a str,
+        &'a str,
+        bool,
+        &'a TweakAction,
+        String,
+        String,
+        Option<String>,
+    );
+    let mut pending_actions: Vec<PendingAction<'_>> = Vec::new();
     let mut power_cache: HashMap<String, Result<String, String>> = HashMap::new();
 
     for tweak in &selected {
         // Hard blocklist check before anything executes
         let blocked = tweak.actions.iter().find_map(|a| match a {
+            TweakAction::Service { name, .. } if !is_valid_service_name(name) => {
+                Some(format!("Invalid service name '{name}'"))
+            }
             TweakAction::Service { name, .. } if is_forbidden_service(name) => {
                 Some(format!("Protected system service '{name}'"))
             }
@@ -303,59 +422,18 @@ pub fn execute_tweaks(
     }
 
     // Live Elevated Mode: capture JSON snapshot + create System Restore point BEFORE editing
-    let mut snapshot_items = Vec::with_capacity(pending_actions.len());
-    for (_, _, _, action, _, _, _) in &pending_actions {
-        if let Ok(item) = capture_action_snapshot(action) {
-            snapshot_items.push(item);
-        }
-    }
-
-    let restore_point_seq = if !pending_actions.is_empty() {
-        create_restore_point("Vespera Pre-Optimization").ok()
-    } else {
-        None
-    };
-
-    let snapshot = if !snapshot_items.is_empty() {
-        let snap = capture_snapshot(
-            format!("Pre-Apply ({} tweak(s))", selected.len()),
-            false,
-            false,
-            restore_point_seq,
-            snapshot_items,
-        )?;
-        Some(snap)
-    } else {
-        None
-    };
-
-    for (id, name, needs_reboot, action, target, diff_text, override_val) in pending_actions {
-        match execute_action(action, override_val.as_deref()) {
-            Ok(res) => {
-                if needs_reboot {
-                    reboot_required = true;
-                }
-                applied_count += 1;
-                entries.push(ApplyLogEntry {
-                    status: "OK".to_string(),
-                    tweak_id: id.to_string(),
-                    tweak_name: name.to_string(),
-                    target,
-                    detail: format!("{diff_text} ({res})"),
-                });
-            }
-            Err(err) => {
-                error_count += 1;
-                entries.push(ApplyLogEntry {
-                    status: "ERROR".to_string(),
-                    tweak_id: id.to_string(),
-                    tweak_name: name.to_string(),
-                    target,
-                    detail: err,
-                });
-            }
-        }
-    }
+    let (snapshot, restore_point_seq) = run_live_actions_with(
+        selected.len(),
+        pending_actions,
+        &mut entries,
+        &mut applied_count,
+        &mut error_count,
+        &mut reboot_required,
+        capture_action_snapshot,
+        create_restore_point,
+        |label, rp_seq, items| capture_snapshot(label, false, false, rp_seq, items),
+        execute_action,
+    )?;
 
     if let (Some(snap), Some(seq)) = (&snapshot, restore_point_seq) {
         if let Ok(boot_time) = get_last_boot_time() {
@@ -510,5 +588,225 @@ mod tests {
             None,
         )
         .is_err());
+        assert!(execute_action(
+            &TweakAction::Service {
+                name: "wscsvc".to_string(),
+                start_type: "Disabled".to_string(),
+            },
+            None,
+        )
+        .is_err());
+        assert!(execute_action(
+            &TweakAction::Service {
+                name: "  SENSE  ".to_string(),
+                start_type: "Disabled".to_string(),
+            },
+            None,
+        )
+        .is_err());
+        assert!(execute_action(
+            &TweakAction::Registry {
+                hive: "HKLM".to_string(),
+                path: "SYSTEM/ControlSet001/Services/wuauserv".to_string(),
+                name: "Start".to_string(),
+                value_type: "REG_DWORD".to_string(),
+                value: "4".to_string(),
+                compare: None,
+                bit_mask: None,
+            },
+            None,
+        )
+        .is_err());
+        assert!(execute_action(
+            &TweakAction::Service {
+                name: "../WinDefend".to_string(),
+                start_type: "Disabled".to_string(),
+            },
+            None,
+        )
+        .is_err());
+    }
+
+    #[test]
+    fn partial_failure_preserves_pre_change_snapshot_and_reverts_cleanly() {
+        let a1 = TweakAction::Registry {
+            hive: "HKCU".to_string(),
+            path: r"SOFTWARE\Vespera\Mock".to_string(),
+            name: "Flag1".to_string(),
+            value_type: "REG_DWORD".to_string(),
+            value: "0".to_string(),
+            compare: None,
+            bit_mask: None,
+        };
+        let a2 = TweakAction::Registry {
+            hive: "HKCU".to_string(),
+            path: r"SOFTWARE\Vespera\Mock".to_string(),
+            name: "Flag2".to_string(),
+            value_type: "REG_DWORD".to_string(),
+            value: "0".to_string(),
+            compare: None,
+            bit_mask: None,
+        };
+        let a3 = TweakAction::Registry {
+            hive: "HKCU".to_string(),
+            path: r"SOFTWARE\Vespera\Mock".to_string(),
+            name: "Flag3New".to_string(),
+            value_type: "REG_DWORD".to_string(),
+            value: "1".to_string(),
+            compare: None,
+            bit_mask: None,
+        };
+
+        let pending = vec![
+            ("t1", "Tweak 1", false, &a1, "Flag1".to_string(), "1 -> 0".to_string(), Some("0".to_string())),
+            ("t2", "Tweak 2", true, &a2, "Flag2".to_string(), "1 -> 0".to_string(), Some("0".to_string())),
+            ("t3", "Tweak 3", false, &a3, "Flag3New".to_string(), "absent -> 1".to_string(), Some("1".to_string())),
+        ];
+
+        let mut entries = Vec::new();
+        let mut applied_count = 0usize;
+        let mut error_count = 0usize;
+        let mut reboot_required = false;
+        let events: std::cell::RefCell<Vec<&'static str>> = std::cell::RefCell::new(Vec::new());
+        let mut captured_idx = 0usize;
+        let mut exec_idx = 0usize;
+
+        let (snapshot, rp_seq) = run_live_actions_with(
+            3,
+            pending,
+            &mut entries,
+            &mut applied_count,
+            &mut error_count,
+            &mut reboot_required,
+            |action| {
+                captured_idx += 1;
+                events.borrow_mut().push("capture");
+                if let TweakAction::Registry { hive, path, name, .. } = action {
+                    Ok(SnapshotItem::Registry {
+                        hive: hive.clone(),
+                        path: path.clone(),
+                        name: name.clone(),
+                        existed: captured_idx != 3,
+                        value_type: if captured_idx != 3 { Some("REG_DWORD".to_string()) } else { None },
+                        value_data: if captured_idx != 3 { Some("1".to_string()) } else { None },
+                    })
+                } else {
+                    Err("unexpected".to_string())
+                }
+            },
+            |_desc| {
+                events.borrow_mut().push("restore_point");
+                Ok(101)
+            },
+            |label, rp, items| {
+                events.borrow_mut().push("save_snapshot");
+                Ok(crate::safety::build_snapshot(label, false, true, rp, items))
+            },
+            |_action, _val| {
+                exec_idx += 1;
+                events.borrow_mut().push("exec");
+                if exec_idx == 2 {
+                    Err("Simulated mid-run write failure".to_string())
+                } else {
+                    Ok("OK".to_string())
+                }
+            },
+        )
+        .expect("partial failure must still return report with snapshot");
+
+        // Snapshot MUST be persisted before any exec runs
+        let events = events.into_inner();
+        let save_pos = events.iter().position(|&e| e == "save_snapshot").unwrap();
+        let first_exec_pos = events.iter().position(|&e| e == "exec").unwrap();
+        assert!(save_pos < first_exec_pos, "snapshot must be saved before first mutation");
+
+        assert_eq!(rp_seq, Some(101));
+        assert_eq!(applied_count, 2);
+        assert_eq!(error_count, 1);
+        assert!(!reboot_required, "failed tweak must not flip reboot_required");
+        let snap = snapshot.expect("snapshot must be saved even on partial failure");
+        assert_eq!(snap.items.len(), 3);
+
+        // 1-click revert accurately restores every item without crashing on untouched items
+        let revert_entries = crate::safety::revert_items_with(&snap.items, false, |item| match item {
+            SnapshotItem::Registry { existed: false, .. } => Ok("Already absent — OK".to_string()),
+            SnapshotItem::Registry { existed: true, value_data: Some(v), .. } => {
+                assert_eq!(v, "1");
+                Ok("Restored to 1".to_string())
+            }
+            _ => Err("unexpected".to_string()),
+        });
+        assert_eq!(revert_entries.len(), 3);
+        assert!(revert_entries.iter().all(|e| e.status == "OK"));
+    }
+
+    #[test]
+    fn capture_failure_blocks_execution_of_uncaptured_action() {
+        let a1 = TweakAction::Registry {
+            hive: "HKCU".to_string(),
+            path: r"SOFTWARE\Vespera\Mock".to_string(),
+            name: "Unreadable".to_string(),
+            value_type: "REG_DWORD".to_string(),
+            value: "0".to_string(),
+            compare: None,
+            bit_mask: None,
+        };
+        let a2 = TweakAction::Registry {
+            hive: "HKCU".to_string(),
+            path: r"SOFTWARE\Vespera\Mock".to_string(),
+            name: "Readable".to_string(),
+            value_type: "REG_DWORD".to_string(),
+            value: "0".to_string(),
+            compare: None,
+            bit_mask: None,
+        };
+
+        let pending = vec![
+            ("t1", "Unreadable", false, &a1, "Unreadable".to_string(), "?".to_string(), Some("0".to_string())),
+            ("t2", "Readable", false, &a2, "Readable".to_string(), "1 -> 0".to_string(), Some("0".to_string())),
+        ];
+
+        let mut entries = Vec::new();
+        let mut applied_count = 0usize;
+        let mut error_count = 0usize;
+        let mut reboot_required = false;
+        let mut executed_names = Vec::new();
+
+        let (snapshot, _) = run_live_actions_with(
+            2,
+            pending,
+            &mut entries,
+            &mut applied_count,
+            &mut error_count,
+            &mut reboot_required,
+            |action| match action {
+                TweakAction::Registry { name, .. } if name == "Unreadable" => {
+                    Err("Access denied".to_string())
+                }
+                TweakAction::Registry { hive, path, name, .. } => Ok(SnapshotItem::Registry {
+                    hive: hive.clone(),
+                    path: path.clone(),
+                    name: name.clone(),
+                    existed: true,
+                    value_type: Some("REG_DWORD".to_string()),
+                    value_data: Some("1".to_string()),
+                }),
+                _ => Err("unexpected".to_string()),
+            },
+            |_desc| Ok(102),
+            |label, rp, items| Ok(crate::safety::build_snapshot(label, false, true, rp, items)),
+            |action, _val| {
+                if let TweakAction::Registry { name, .. } = action {
+                    executed_names.push(name.clone());
+                }
+                Ok("OK".to_string())
+            },
+        )
+        .unwrap();
+
+        assert_eq!(executed_names, vec!["Readable"], "uncaptured action must NEVER execute");
+        assert_eq!(applied_count, 1);
+        assert_eq!(error_count, 1);
+        assert_eq!(snapshot.unwrap().items.len(), 1);
     }
 }

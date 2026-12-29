@@ -9,18 +9,32 @@ const CATALOG_JSON: &str = include_str!("../data/tweaks_catalog.json");
 /// Hardcoded safety blocklist — Vespera refuses to disable or tamper with these services.
 pub const FORBIDDEN_SERVICES: &[&str] = &[
     "rpcss",
+    "rpceptmapper",
+    "dcomlaunch",
+    "lsm",
     "samss",
+    "profsvc",
+    "power",
+    "cryptsvc",
+    "winmgmt",
     "dhcp",
     "dnscache",
     "nlasvc",
+    "netprofm",
+    "nsi",
     "wlansvc",
     "eventlog",
     "bfe",
     "mpssvc",
     "windefend",
     "wdnissvc",
+    "wdnisdrv",
+    "wdfilter",
+    "wdboot",
+    "mdcoresvc",
     "sense",
     "securityhealthservice",
+    "wscsvc",
     "trustedinstaller",
     "wuauserv",
     "usosvc",
@@ -29,21 +43,75 @@ pub const FORBIDDEN_SERVICES: &[&str] = &[
     "audioendpointbuilder",
 ];
 
+fn normalize_registry_path(path: &str) -> String {
+    let slash_norm = path.trim().replace('/', "\\");
+    let mut collapsed = String::with_capacity(slash_norm.len());
+    let mut prev_sep = false;
+    for ch in slash_norm.chars() {
+        if ch == '\\' {
+            if !prev_sep {
+                collapsed.push('\\');
+            }
+            prev_sep = true;
+        } else {
+            collapsed.push(ch);
+            prev_sep = false;
+        }
+    }
+    collapsed.trim_matches('\\').to_lowercase()
+}
+
+pub(crate) fn is_valid_service_name(service_name: &str) -> bool {
+    let s = service_name.trim();
+    !s.is_empty()
+        && s.len() <= 256
+        && s != "."
+        && s != ".."
+        && !s.starts_with('-')
+        && !s.starts_with('/')
+        && !s.contains('\\')
+        && !s.contains('/')
+        && !s.contains('\0')
+        && !s.contains('\r')
+        && !s.contains('\n')
+        && !s.contains("..")
+}
+
 pub fn is_forbidden_service(service_name: &str) -> bool {
-    let lower = service_name.trim().to_lowercase();
-    FORBIDDEN_SERVICES.iter().any(|s| *s == lower)
+    let norm = normalize_registry_path(service_name);
+    if norm.is_empty() {
+        return false;
+    }
+    let last_segment = norm.rsplit('\\').next().unwrap_or(norm.as_str());
+    FORBIDDEN_SERVICES
+        .iter()
+        .any(|s| *s == norm || *s == last_segment)
 }
 
 pub fn is_forbidden_registry_path(path: &str) -> bool {
-    let lower = path.to_lowercase();
-    lower.contains("windows defender")
-        || lower.contains("security center")
-        || lower.contains(r"services\windefend")
-        || lower.contains(r"services\wdnissvc")
-        || lower.contains(r"services\sense")
-        || lower.contains(r"services\wuauserv")
-        || lower.contains(r"services\wlansvc")
-        || lower.contains(r"services\audiosrv")
+    let norm = normalize_registry_path(path);
+    if norm.is_empty() {
+        return false;
+    }
+    if norm.contains("windows defender")
+        || norm.contains("windowsdefender")
+        || norm.contains("microsoft defender")
+        || norm.contains("security center")
+        || norm.contains("securitycenter")
+        || norm.contains("securityhealth")
+        || norm.contains("windowsupdate")
+        || norm.contains("windows update")
+    {
+        return true;
+    }
+
+    let segments: Vec<&str> = norm.split('\\').collect();
+    for pair in segments.windows(2) {
+        if pair[0] == "services" && FORBIDDEN_SERVICES.contains(&pair[1]) {
+            return true;
+        }
+    }
+    false
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -224,7 +292,7 @@ pub fn evaluate_tweak_status(
     answers: &QuestionnaireAnswers,
 ) -> (String, String) {
     // 1. OS compatibility check
-    match tweak.os_support.as_str() {
+    match tweak.os_support.to_ascii_lowercase().as_str() {
         "win11" if ctx.os_version != "11" => {
             return (
                 "incompatible".to_string(),
@@ -339,22 +407,6 @@ pub fn evaluate_tweak_status(
         );
     }
 
-    if tweak.risk == "Safe"
-        && (tweak.presets.iter().any(|p| p == "Minimal Safe" || p == "Balanced"))
-    {
-        return ("recommended".to_string(), String::new());
-    }
-
-    if answers.primary_use == "Gaming"
-        && tweak.presets.iter().any(|p| p == "Gaming Performance")
-        && tweak.risk != "Advanced"
-    {
-        return (
-            "recommended".to_string(),
-            "Recommended for your Gaming profile.".to_string(),
-        );
-    }
-
     if tweak.id == "svchost_split_threshold"
         && (ctx.hardware.ram.tier == "<=8GB" || ctx.hardware.ram.tier == "16GB")
     {
@@ -365,15 +417,6 @@ pub fn evaluate_tweak_status(
                 ctx.hardware.ram.rounded_gb,
                 compute_ram_kb(&ctx.hardware)
             ),
-        );
-    }
-
-    if ctx.hardware.ram.tier == "<=8GB"
-        && (tweak.id == "trim_window_animations" || tweak.id == "transparency_effects_off")
-    {
-        return (
-            "recommended".to_string(),
-            "Recommended for 8 GB RAM systems to reduce compositor overhead.".to_string(),
         );
     }
 
@@ -400,6 +443,31 @@ pub fn evaluate_tweak_status(
         );
     }
 
+    if tweak.risk == "Safe"
+        && (tweak.presets.iter().any(|p| p == "Minimal Safe" || p == "Balanced"))
+    {
+        return ("recommended".to_string(), String::new());
+    }
+
+    if answers.primary_use == "Gaming"
+        && tweak.presets.iter().any(|p| p == "Gaming Performance")
+        && tweak.risk != "Advanced"
+    {
+        return (
+            "recommended".to_string(),
+            "Recommended for your Gaming profile.".to_string(),
+        );
+    }
+
+    if ctx.hardware.ram.tier == "<=8GB"
+        && (tweak.id == "trim_window_animations" || tweak.id == "transparency_effects_off")
+    {
+        return (
+            "recommended".to_string(),
+            "Recommended for 8 GB RAM systems to reduce compositor overhead.".to_string(),
+        );
+    }
+
     (
         "available".to_string(),
         String::new(),
@@ -416,8 +484,9 @@ pub fn evaluate_registry_comparison(
     bit_mask: Option<u32>,
 ) -> (bool, String, Option<String>, Option<String>) {
     // Returns (already_applied, planned_display, skip_reason, resolved_write_value)
+    let type_matches = current_type.eq_ignore_ascii_case(target_type);
     match compare {
-        Some("lte") => {
+        Some("lte") if type_matches => {
             if let (Ok(cur), Ok(tgt)) = (current_raw.trim().parse::<u64>(), target_raw.trim().parse::<u64>()) {
                 if cur <= tgt {
                     return (
@@ -429,7 +498,7 @@ pub fn evaluate_registry_comparison(
                 }
             }
         }
-        Some("gte") => {
+        Some("gte") if type_matches => {
             if let (Ok(cur), Ok(tgt)) = (current_raw.trim().parse::<u64>(), target_raw.trim().parse::<u64>()) {
                 if cur >= tgt {
                     return (
@@ -441,30 +510,31 @@ pub fn evaluate_registry_comparison(
                 }
             }
         }
-        Some("bit_clear") => {
-            let mask = bit_mask.unwrap_or(0);
-            if let Ok(cur) = current_raw.trim().parse::<u32>() {
-                if (cur & mask) == 0 {
+        Some("bit_clear") if type_matches => {
+            if let Some(mask) = bit_mask.filter(|m| *m != 0) {
+                if let Ok(cur) = current_raw.trim().parse::<u32>() {
+                    if (cur & mask) == 0 {
+                        return (
+                            true,
+                            format!("{target_type} (clear bit mask {mask})"),
+                            Some(format!("Already clear (Current: {cur}, mask {mask} bit is 0)")),
+                            None,
+                        );
+                    }
+                    let updated = cur & !mask;
                     return (
-                        true,
-                        format!("{target_type} (clear bit mask {mask})"),
-                        Some(format!("Already clear (Current: {cur}, mask {mask} bit is 0)")),
+                        false,
+                        format!("{target_type} = {updated} (cleared mask {mask}, preserving other bits)"),
                         None,
+                        Some(updated.to_string()),
                     );
                 }
-                let updated = cur & !mask;
-                return (
-                    false,
-                    format!("{target_type} = {updated} (cleared mask {mask}, preserving other bits)"),
-                    None,
-                    Some(updated.to_string()),
-                );
             }
         }
         _ => {}
     }
 
-    let same = current_type == target_type && current_raw == target_raw;
+    let same = type_matches && current_raw == target_raw;
     (
         same,
         format!("{target_type} = {target_raw}"),
@@ -907,5 +977,330 @@ mod tests {
         };
         assert_eq!(evaluate_tweak_status(copilot, &ctx_win10_igpu, &answers).0, "incompatible");
         assert_eq!(evaluate_tweak_status(hags, &ctx_win10_igpu, &answers).0, "incompatible");
+    }
+
+    #[test]
+    fn audit_all_43_tweaks_schema_os_laptop_and_guardrails() {
+        let catalog = load_catalog().expect("catalog JSON must parse cleanly");
+        assert_eq!(catalog.len(), 43, "expected exactly 43 tweaks in catalog");
+
+        let valid_presets = ["Minimal Safe", "Balanced", "Gaming Performance"];
+        let valid_deps = [
+            "uses_printer",
+            "uses_xbox",
+            "uses_bluetooth",
+            "uses_store_apps",
+            "uses_onedrive",
+            "uses_phone_link",
+            "uses_virtualization",
+            "battery_life_priority",
+        ];
+        let valid_power_settings = [
+            "active_scheme",
+            "usb_selective_suspend_ac",
+            "pcie_aspm_ac",
+        ];
+        let hw = sample_hardware(16, "16GB", "NVMe SSD", true);
+
+        for tweak in &catalog {
+            assert!(!tweak.name.trim().is_empty(), "empty name for {}", tweak.id);
+            assert!(!tweak.category.trim().is_empty(), "empty category for {}", tweak.id);
+            assert!(!tweak.description.trim().is_empty(), "empty description for {}", tweak.id);
+            assert!(
+                !tweak.technical_summary.trim().is_empty(),
+                "empty technical_summary for {}",
+                tweak.id
+            );
+            for preset in &tweak.presets {
+                assert!(
+                    valid_presets.contains(&preset.as_str()),
+                    "unknown preset '{preset}' in {}",
+                    tweak.id
+                );
+            }
+            for dep in &tweak.questionnaire_deps {
+                assert!(
+                    valid_deps.contains(&dep.as_str()),
+                    "unknown questionnaire dep '{dep}' in {}",
+                    tweak.id
+                );
+            }
+            // All Power & Latency tweaks must carry laptop battery protection
+            if tweak.category == "Power & Latency" {
+                assert!(
+                    tweak.conditions.battery_warning_on_laptop,
+                    "Power tweak '{}' must set battery_warning_on_laptop",
+                    tweak.id
+                );
+                assert!(
+                    tweak.questionnaire_deps.iter().any(|d| d == "battery_life_priority"),
+                    "Power tweak '{}' must depend on battery_life_priority",
+                    tweak.id
+                );
+            }
+            // All win11_* tweaks must be gated to win11
+            if tweak.id.starts_with("win11_") {
+                assert_eq!(
+                    tweak.os_support, "win11",
+                    "Win11 tweak '{}' must have os_support=win11",
+                    tweak.id
+                );
+            }
+
+            for action in &tweak.actions {
+                match action {
+                    TweakAction::Registry {
+                        hive,
+                        path,
+                        value_type,
+                        value,
+                        compare,
+                        bit_mask,
+                        ..
+                    } => {
+                        assert!(
+                            matches!(hive.as_str(), "HKLM" | "HKCU"),
+                            "unexpected hive '{hive}' in {}",
+                            tweak.id
+                        );
+                        assert!(!path.trim().is_empty(), "empty registry path in {}", tweak.id);
+                        assert!(
+                            !is_forbidden_registry_path(path),
+                            "forbidden registry path '{path}' in {}",
+                            tweak.id
+                        );
+                        let resolved = resolve_tokens(value, &hw);
+                        match value_type.as_str() {
+                            "REG_DWORD" => {
+                                assert!(
+                                    resolved.parse::<u32>().is_ok(),
+                                    "invalid REG_DWORD '{resolved}' in {}",
+                                    tweak.id
+                                );
+                            }
+                            "REG_QWORD" => {
+                                assert!(
+                                    resolved.parse::<u64>().is_ok(),
+                                    "invalid REG_QWORD '{resolved}' in {}",
+                                    tweak.id
+                                );
+                            }
+                            "REG_SZ" => {}
+                            other => panic!("unexpected value_type '{other}' in {}", tweak.id),
+                        }
+                        if let Some(cmp) = compare.as_deref() {
+                            assert!(
+                                matches!(cmp, "lte" | "gte" | "bit_clear"),
+                                "unknown compare '{cmp}' in {}",
+                                tweak.id
+                            );
+                            if cmp == "bit_clear" {
+                                assert!(
+                                    matches!(bit_mask, Some(m) if *m != 0),
+                                    "bit_clear without non-zero bit_mask in {}",
+                                    tweak.id
+                                );
+                            }
+                        }
+                    }
+                    TweakAction::Service { name, start_type } => {
+                        assert!(
+                            is_valid_service_name(name),
+                            "invalid service name '{name}' in {}",
+                            tweak.id
+                        );
+                        assert!(
+                            !is_forbidden_service(name),
+                            "forbidden service '{name}' in {}",
+                            tweak.id
+                        );
+                        assert!(
+                            matches!(
+                                start_type.as_str(),
+                                "Automatic" | "AutomaticDelayedStart" | "Manual" | "Disabled"
+                            ),
+                            "invalid start_type '{start_type}' in {}",
+                            tweak.id
+                        );
+                    }
+                    TweakAction::PowerCfg { setting, .. } => {
+                        assert!(
+                            valid_power_settings.contains(&setting.as_str()),
+                            "unknown powercfg setting '{setting}' in {}",
+                            tweak.id
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn guardrails_block_casing_slash_and_alternate_path_bypasses() {
+        for svc in [
+            "WinDefend",
+            "windefend",
+            "  WINDEFEND  ",
+            "WdNisSvc",
+            "WDNISDRV",
+            "WdFilter",
+            "WdBoot",
+            "MDCoreSvc",
+            "Sense",
+            "SENSE",
+            "wuauserv",
+            "WuAuServ",
+            "wscsvc",
+            "WSCSVC",
+            "SecurityHealthService",
+            "AudioSrv",
+            "AudioEndpointBuilder",
+            "WlanSvc",
+            r"SYSTEM\CurrentControlSet\Services\WinDefend",
+            "SYSTEM/CurrentControlSet/Services/wuauserv",
+            r"SYSTEM\\ControlSet001\\Services\\Sense",
+        ] {
+            assert!(is_forbidden_service(svc), "service '{svc}' must be blocked");
+        }
+
+        for path in [
+            r"SOFTWARE\Policies\Microsoft\Windows Defender",
+            "software/policies/microsoft/windows defender/spynet",
+            r"SOFTWARE\Policies\Microsoft\WindowsDefender",
+            r"SOFTWARE\Microsoft\Security Center\Svc",
+            r"SOFTWARE\Microsoft\SecurityCenter",
+            r"SOFTWARE\Microsoft\SecurityHealth",
+            r"SOFTWARE\Policies\Microsoft\Windows\WindowsUpdate\AU",
+            r"SYSTEM\CurrentControlSet\Services\WinDefend",
+            "SYSTEM/CurrentControlSet/Services/WdNisSvc/Parameters",
+            r"SYSTEM\\ControlSet001\\Services\\Sense",
+            r"SYSTEM\ControlSet002\Services\wuauserv",
+            r"SYSTEM\CurrentControlSet\Services\wscsvc",
+            r"SYSTEM\CurrentControlSet\Services\WlanSvc",
+            r"SYSTEM\CurrentControlSet\Services\AudioSrv",
+            r"SYSTEM\CurrentControlSet\Services\AudioEndpointBuilder",
+            r"SYSTEM\CurrentControlSet\Services\SecurityHealthService",
+        ] {
+            assert!(is_forbidden_registry_path(path), "registry path '{path}' must be blocked");
+        }
+
+        // Legitimate paths/services must still be allowed
+        assert!(!is_forbidden_service("DiagTrack"));
+        assert!(!is_forbidden_service("Spooler"));
+        assert!(!is_forbidden_service("SysMain"));
+        assert!(!is_forbidden_registry_path(
+            r"SOFTWARE\Policies\Microsoft\Windows\DeliveryOptimization"
+        ));
+        assert!(!is_forbidden_registry_path(
+            r"SOFTWARE\Policies\Microsoft\Windows\DataCollection"
+        ));
+    }
+
+    #[test]
+    fn hags_eco_dgpu_and_svchost_notes_visible_under_gaming_profile() {
+        let catalog = load_catalog().unwrap();
+        let hags = catalog.iter().find(|t| t.id == "hags_enable").unwrap();
+        let svchost = catalog.iter().find(|t| t.id == "svchost_split_threshold").unwrap();
+        let answers = QuestionnaireAnswers {
+            primary_use: "Gaming".to_string(),
+            ..Default::default()
+        };
+        let ctx = ProfileContext {
+            os_version: "11".to_string(),
+            form_factor: "Laptop".to_string(),
+            gpu_tgp_watts: None,
+            hardware: sample_hardware(16, "16GB", "NVMe SSD", true),
+        };
+        let (hags_status, hags_reason) = evaluate_tweak_status(hags, &ctx, &answers);
+        assert_eq!(hags_status, "recommended");
+        assert!(
+            hags_reason.contains("Eco mode"),
+            "expected Eco mode note, got: {hags_reason}"
+        );
+        let (svc_status, svc_reason) = evaluate_tweak_status(svchost, &ctx, &answers);
+        assert_eq!(svc_status, "recommended");
+        assert!(
+            svc_reason.contains("16 GB"),
+            "expected dynamic RAM KB note, got: {svc_reason}"
+        );
+    }
+
+    #[test]
+    fn registry_comparison_type_mismatch_and_zero_bitmask_edge_cases() {
+        // Wrong type must NOT be treated as already applied by lte/gte/bit_clear
+        assert!(
+            !evaluate_registry_comparison("REG_SZ", "0", "REG_DWORD", "10", Some("lte"), None).0
+        );
+        assert!(
+            !evaluate_registry_comparison("REG_SZ", "99999999", "REG_DWORD", "16777216", Some("gte"), None).0
+        );
+        assert!(
+            !evaluate_registry_comparison("REG_DWORD", "506", "REG_SZ", "506", Some("bit_clear"), Some(4)).0
+        );
+        // bit_mask == 0 or None must NOT blindly skip when values differ
+        assert!(
+            !evaluate_registry_comparison("REG_SZ", "510", "REG_SZ", "506", Some("bit_clear"), Some(0)).0
+        );
+        assert!(
+            !evaluate_registry_comparison("REG_SZ", "510", "REG_SZ", "506", Some("bit_clear"), None).0
+        );
+    }
+
+    #[test]
+    fn laptop_battery_protection_gates_all_power_tweaks() {
+        let catalog = load_catalog().unwrap();
+        let power_tweaks: Vec<_> = catalog
+            .iter()
+            .filter(|t| t.category == "Power & Latency")
+            .collect();
+        assert_eq!(power_tweaks.len(), 3);
+
+        let laptop_ctx = ProfileContext {
+            os_version: "11".to_string(),
+            form_factor: "Laptop".to_string(),
+            gpu_tgp_watts: Some(45),
+            hardware: sample_hardware(16, "16GB", "NVMe SSD", true),
+        };
+        let battery_on = QuestionnaireAnswers {
+            battery_life_priority: true,
+            primary_use: "Gaming".to_string(),
+            ..Default::default()
+        };
+        let battery_off = QuestionnaireAnswers {
+            battery_life_priority: false,
+            primary_use: "Gaming".to_string(),
+            ..Default::default()
+        };
+
+        for t in power_tweaks {
+            assert_eq!(
+                evaluate_tweak_status(t, &laptop_ctx, &battery_on).0,
+                "protected",
+                "{} must be protected when battery_life_priority=true on laptop",
+                t.id
+            );
+            let (st, reason) = evaluate_tweak_status(t, &laptop_ctx, &battery_off);
+            assert_eq!(st, "available", "{} must stay available (not auto-recommended) on low-TGP laptop", t.id);
+            assert!(reason.contains("45 W"), "expected low-TGP warning for {}, got: {reason}", t.id);
+        }
+    }
+
+    #[test]
+    fn mmcss_games_priority_gte_prevents_downgrade() {
+        let catalog = load_catalog().unwrap();
+        let mmcss = catalog.iter().find(|t| t.id == "mmcss_games_priority").unwrap();
+        for action in &mmcss.actions {
+            if let TweakAction::Registry { name, compare, .. } = action {
+                if name == "GPU Priority" || name == "Priority" {
+                    assert_eq!(
+                        compare.as_deref(),
+                        Some("gte"),
+                        "{name} must use gte to avoid downgrading higher user priorities"
+                    );
+                }
+            }
+        }
+        assert!(evaluate_registry_comparison("REG_DWORD", "8", "REG_DWORD", "6", Some("gte"), None).0);
+        assert!(!evaluate_registry_comparison("REG_DWORD", "2", "REG_DWORD", "6", Some("gte"), None).0);
     }
 }
