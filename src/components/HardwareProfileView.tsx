@@ -632,7 +632,7 @@ export function HardwareProfileView({
                   <div className="min-w-0">
                     <div className="text-[13px] text-[#8C999C]">Memory</div>
                     <div className="text-[15px] font-medium text-[#F1F5F4] tabular-nums">
-                      {hardware.ram.total_gb.toFixed(1)} GB installed
+                      {hardware.ram.rounded_gb} GB installed
                     </div>
                   </div>
                 </div>
@@ -641,7 +641,7 @@ export function HardwareProfileView({
                     {hardware.ram.tier} tier
                   </div>
                   <div className="text-[13px] text-[#8C999C]">
-                    {hardware.ram.rounded_gb} GB usable
+                    {hardware.ram.total_gb.toFixed(1)} GB usable
                   </div>
                 </div>
               </div>

@@ -22,6 +22,7 @@
     margin: 0;
     padding: 0;
     background: transparent;
+    color-scheme: dark;
     color: #F1F5F4;
     font-family: var(--font-sans);
     font-size: 14.5px;

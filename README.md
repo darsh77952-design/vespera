@@ -4,6 +4,16 @@ A native, portable Windows 10/11 system utility built with **Tauri v2**, **Rust*
 
 Vespera contains **no snake-oil tweaks**, **no unofficial driver mirrors**, and **never disables** Windows Defender, Security Center, Windows Update servicing, Windows Audio, or core networking.
 
+## Screenshots
+
+*Captured in un-elevated Dry-Run preview mode using sample hardware data.*
+
+| Setup (`Hardware profile`) | Review & presets (`Details` expanded) |
+| --- | --- |
+| ![Vespera Setup — Hardware profile](docs/screenshots/setup.png) | ![Vespera Review & presets](docs/screenshots/review.png) |
+
+![Vespera Safety — Rollback & snapshots](docs/screenshots/safety.png)
+
 ## Features
 
 * **Hardware-Aware 4-Step Setup Wizard (`Setup`):**
@@ -22,7 +32,7 @@ Vespera contains **no snake-oil tweaks**, **no unofficial driver mirrors**, and 
 
 ## Portable Download & Verification
 
-Download **`vespera.exe`** from the [Releases](https://github.com/darsh77952-design/vespera/releases) page. No installer is required; all snapshots, verification state, and logs are stored locally under `%APPDATA%\Vespera\`.
+Download **`vespera.exe`** from the [Releases](https://github.com/darsh77952-design/vespera/releases/latest) page. No installer is required; all snapshots, verification state, and logs are stored locally under `%APPDATA%\Vespera\`.
 
 * **SmartScreen Note:** Because `vespera.exe` is unsigned and requests administrator elevation (`requireAdministrator`), Microsoft Defender SmartScreen may display *"Windows protected your PC"* on first launch. Verify the checksum below, then choose **More info → Run anyway**.
 * **WebView2 Requirement:** Requires the Microsoft Edge **WebView2 Runtime** (built into Windows 11 and modern Windows 10 installations).

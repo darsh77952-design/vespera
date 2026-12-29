@@ -22,6 +22,7 @@ import {
   getVerificationState,
   launchSystemRestoreUi,
   listSnapshots,
+  isTauriRuntime,
   revertSnapshot,
 } from "./lib/tauri";
 import type {
@@ -367,7 +368,8 @@ export default function App() {
     return catalog.filter((t) => set.has(t.id));
   }, [catalog, selectedIds]);
 
-  const isWin11Mica = hardware !== null && hardware.os.build_number >= 22000;
+  const isWin11Mica =
+    isTauriRuntime() && hardware !== null && hardware.os.build_number >= 22000;
 
   return (
     <div
