@@ -42,6 +42,7 @@ Compare the output against the hash in the GitHub Release notes or the attached 
 
 Because `vespera.exe` is unsigned, symbol-stripped (`strip = true` + LTO + static VC++ runtime), elevated (`requireAdministrator`), and legitimately updates registry keys, services, DNS settings, and System Restore points via hidden PowerShell (`CREATE_NO_WINDOW`), cloud machine-learning classifiers can occasionally flag new releases even when signature-based engines are clean:
 
+* **`v0.1.3` scan:** [VirusTotal `2/70` (`68/70` clean)](https://www.virustotal.com/gui/file/9b39399dad8c2530f8773d2994033160a9577ce72e1a260cba1087584179b3d6) — flagged only by two ML heuristics (`Microsoft: Trojan:Win32/Wacatac.B!ml` and `Trapmine: Malicious.moderate.ml.score`; pending Microsoft WDSI false-positive review).
 * **`v0.1.2` scan:** [VirusTotal `2/70` (`68/70` clean)](https://www.virustotal.com/gui/file/b0223d75cfa742852dda14732f93044f5cd04f6edfcca44a3975384b4a021bf8) — flagged only by two ML heuristics (`Microsoft: Trojan:Win32/Wacatac.B!ml` and `Trapmine: Suspicious.low.ml.score`). Submitted to Microsoft WDSI for false-positive review.
 * If you prefer not to rely on AV heuristics, verify the GitHub build provenance attestation (`gh attestation verify`), check `SHA256SUMS.txt`, or compile locally from source with `npm run tauri build -- --no-bundle`.
 * Releases from `v0.1.3` onward run automated VirusTotal reporting via GitHub Actions when configured.
