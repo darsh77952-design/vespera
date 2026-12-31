@@ -133,12 +133,16 @@ export function MaintenanceView({
     toolInFlightRef.current = true;
     setToolBusy(tool);
     try {
-      const res = await runHealthTool(tool, osDriveIsSsd);
+      const res = await runHealthTool(tool, osDriveIsSsd, effectiveDryRun);
       if (!mountedRef.current) return;
       setToolOutput({ title, text: res.output || "(No output returned)" });
       onNotify({
         tone: res.ok ? "info" : "warn",
-        text: res.ok ? `${title} completed.` : `${title}: requires Administrator privilege.`,
+        text: res.ok
+          ? effectiveDryRun
+            ? `${title} dry-run preview generated.`
+            : `${title} completed.`
+          : `${title}: ${res.output || "failed."}`,
       });
     } catch (err) {
       if (!mountedRef.current) return;
@@ -195,7 +199,7 @@ export function MaintenanceView({
     toolInFlightRef.current = true;
     setToolBusy(packageId ?? "winget-all");
     try {
-      const out = await runWingetUpgrade(packageId);
+      const out = await runWingetUpgrade(packageId, effectiveDryRun);
       if (!mountedRef.current) return;
       setToolOutput({
         title: packageId ? `Upgrade ${packageId}` : "Bulk winget upgrade",

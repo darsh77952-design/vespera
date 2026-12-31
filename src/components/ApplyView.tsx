@@ -367,6 +367,12 @@ export function ApplyView({
                 </div>
               )}
 
+              {report.restore_point_warning && (
+                <div className="slate-row px-4 py-2.5 text-[13.5px] text-[#D99B52]">
+                  System Restore point warning: {report.restore_point_warning}
+                </div>
+              )}
+
               <div className="slate-row px-5 py-4 space-y-3 font-mono-code text-[13.5px] leading-[1.55] max-h-[460px] overflow-y-auto">
                 {filteredEntries.length === 0 ? (
                   <div className="text-[#B0BCBE]">

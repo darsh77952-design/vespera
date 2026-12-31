@@ -1009,24 +1009,23 @@ $out | ConvertTo-Json -Depth 5 -Compress"#
         });
     }
 
-    if reboot_required {
-        let snap = capture_snapshot(
-            format!("Pre-Driver Update ({} package(s))", update_ids.len()),
-            false,
-            false,
-            Some(restore_point_seq),
-            vec![],
-        )?;
-        if let Ok(boot_time) = get_last_boot_time() {
-            let pending = PendingVerification {
-                sequence_number: Some(restore_point_seq),
-                snapshot_id: snap.id,
-                created_at: Utc::now().to_rfc3339(),
-                created_boot_time: boot_time,
-                simulated: false,
-            };
-            let _ = save_pending_verification(&pending);
-        }
+    let snap = capture_snapshot(
+        format!("Pre-Driver Update ({} package(s))", update_ids.len()),
+        false,
+        false,
+        Some(restore_point_seq),
+        vec![],
+    )?;
+    if let Ok(boot_time) = get_last_boot_time() {
+        let pending = PendingVerification {
+            sequence_number: Some(restore_point_seq),
+            sequence_numbers: vec![restore_point_seq],
+            snapshot_id: snap.id,
+            created_at: Utc::now().to_rfc3339(),
+            created_boot_time: boot_time,
+            simulated: false,
+        };
+        let _ = save_pending_verification(&pending);
     }
 
     Ok(DriverInstallReport {

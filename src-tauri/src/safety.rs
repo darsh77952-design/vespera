@@ -14,7 +14,9 @@ use winreg::RegValue;
 
 use crate::catalog::{is_forbidden_registry_path, is_forbidden_service, is_valid_service_name};
 use crate::elevation::check_elevation;
-use crate::process::{run_hidden, run_powershell};
+use crate::network::is_safe_nic_keyword;
+use crate::process::{ps_escape, run_hidden, run_powershell};
+use std::net::IpAddr;
 
 static UNIQUE_COUNTER: AtomicU64 = AtomicU64::new(0);
 
@@ -67,10 +69,58 @@ pub struct Snapshot {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PendingVerification {
     pub sequence_number: Option<u32>,
+    #[serde(default)]
+    pub sequence_numbers: Vec<u32>,
     pub snapshot_id: String,
     pub created_at: String,
     pub created_boot_time: String,
     pub simulated: bool,
+}
+
+impl PendingVerification {
+    pub fn all_sequence_numbers(&self) -> Vec<u32> {
+        let mut seqs = Vec::new();
+        if let Some(seq) = self.sequence_number {
+            seqs.push(seq);
+        }
+        for &seq in &self.sequence_numbers {
+            if !seqs.contains(&seq) {
+                seqs.push(seq);
+            }
+        }
+        seqs
+    }
+}
+
+/// Merges unique restore point sequence numbers when saving a new non-simulated
+/// pending verification while another non-simulated verification already exists.
+pub fn merge_pending_verification(
+    existing: Option<&PendingVerification>,
+    next: &PendingVerification,
+) -> PendingVerification {
+    let mut seqs = Vec::new();
+    if let Some(prev) = existing {
+        if !prev.simulated && !next.simulated {
+            for seq in prev.all_sequence_numbers() {
+                if !seqs.contains(&seq) {
+                    seqs.push(seq);
+                }
+            }
+        }
+    }
+    for seq in next.all_sequence_numbers() {
+        if !seqs.contains(&seq) {
+            seqs.push(seq);
+        }
+    }
+    PendingVerification {
+        sequence_number: next.sequence_number.or_else(|| seqs.last().copied()),
+        sequence_numbers: seqs,
+        snapshot_id: next.snapshot_id.clone(),
+        created_at: next.created_at.clone(),
+        created_boot_time: next.created_boot_time.clone(),
+        simulated: next.simulated,
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -110,24 +160,6 @@ pub struct VerificationActionResult {
     pub ok: bool,
     pub simulated: bool,
     pub message: String,
-}
-
-/// Escapes a string for safe embedding inside a PowerShell single-quoted literal `'...'`.
-/// Doubles ASCII apostrophe AND Unicode single-quote terminators recognized by PowerShell,
-/// and strips NUL bytes. Dollars, backticks, spaces, and other Unicode stay literal in single quotes.
-pub(crate) fn ps_escape(s: &str) -> String {
-    let mut out = String::with_capacity(s.len());
-    for ch in s.chars() {
-        match ch {
-            '\'' | '\u{2018}' | '\u{2019}' | '\u{201A}' | '\u{201B}' => {
-                out.push(ch);
-                out.push(ch);
-            }
-            '\0' => {}
-            _ => out.push(ch),
-        }
-    }
-    out
 }
 
 pub(crate) fn write_file_atomic(path: &Path, contents: &[u8]) -> Result<(), String> {
@@ -1029,8 +1061,15 @@ pub(crate) fn apply_revert_item(item: &SnapshotItem) -> Result<String, String> {
             dhcp,
             servers,
         } => {
-            if !*dhcp && servers.is_empty() {
-                return Err("Cannot restore static DNS with an empty server list".to_string());
+            if !*dhcp {
+                if servers.is_empty() {
+                    return Err("Cannot restore static DNS with an empty server list".to_string());
+                }
+                for s in servers {
+                    if s.trim().parse::<IpAddr>().is_err() {
+                        return Err(format!("Invalid DNS IP address in snapshot: '{s}'"));
+                    }
+                }
             }
             let alias_esc = ps_escape(interface_alias);
             let script = if *dhcp {
@@ -1040,7 +1079,7 @@ pub(crate) fn apply_revert_item(item: &SnapshotItem) -> Result<String, String> {
             } else {
                 let list = servers
                     .iter()
-                    .map(|s| format!("'{}'", ps_escape(s)))
+                    .map(|s| format!("'{}'", ps_escape(s.trim())))
                     .collect::<Vec<_>>()
                     .join(",");
                 format!(
@@ -1060,6 +1099,11 @@ pub(crate) fn apply_revert_item(item: &SnapshotItem) -> Result<String, String> {
             display_name,
             original_value,
         } => {
+            if !is_safe_nic_keyword(keyword) {
+                return Err(format!(
+                    "Property '{keyword}' is not in the safe NIC allowlist."
+                ));
+            }
             let alias_esc = ps_escape(interface_alias);
             let kw_esc = ps_escape(keyword);
             let val_esc = ps_escape(original_value);
@@ -1179,8 +1223,10 @@ pub fn load_pending_verification() -> Result<Option<PendingVerification>, String
 
 pub fn save_pending_verification(pending: &PendingVerification) -> Result<(), String> {
     ensure_storage_dirs()?;
+    let existing = load_pending_verification().ok().flatten();
+    let merged = merge_pending_verification(existing.as_ref(), pending);
     let path = pending_verification_path()?;
-    let json = serde_json::to_string_pretty(pending)
+    let json = serde_json::to_string_pretty(&merged)
         .map_err(|e| format!("Failed to serialize pending verification: {e}"))?;
     write_file_atomic(&path, json.as_bytes())?;
     Ok(())
@@ -1300,7 +1346,8 @@ pub fn create_restore_point(description: &str) -> Result<u32, String> {
     let desc_esc = ps_escape(description);
     let script = format!(
         r#"$ErrorActionPreference = 'Stop'
-Enable-ComputerRestore -Drive 'C:\' -ErrorAction SilentlyContinue
+$sysDrive = if ($env:SystemDrive) {{ "$($env:SystemDrive)\" }} else {{ 'C:\' }}
+Enable-ComputerRestore -Drive $sysDrive -ErrorAction SilentlyContinue
 
 $srKey = 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\SystemRestore'
 $freqName = 'SystemRestorePointCreationFrequency'
@@ -1335,7 +1382,60 @@ try {{
         .map_err(|e| format!("Failed to parse restore point SequenceNumber '{out}': {e}"))
 }
 
-/// Safely deletes ONLY Vespera's single restore point using Win32 SRRemoveRestorePoint.
+/// Safely deletes ONLY Vespera's single restore point using native Win32
+/// `SrClient.dll!SRRemoveRestorePoint` (zero PowerShell / Add-Type compilation).
+#[cfg(target_os = "windows")]
+fn call_sr_remove_restore_point(sequence_number: u32) -> Result<(), String> {
+    use std::ffi::c_void;
+
+    type HModule = *mut c_void;
+    type FarProc = *mut c_void;
+    type SrRemoveRestorePointFn = unsafe extern "system" fn(u32) -> u32;
+
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn LoadLibraryW(lp_lib_file_name: *const u16) -> HModule;
+        fn GetProcAddress(h_module: HModule, lp_proc_name: *const u8) -> FarProc;
+        fn FreeLibrary(h_lib_module: HModule) -> i32;
+        fn GetLastError() -> u32;
+    }
+
+    let dll_name: Vec<u16> = "SrClient.dll\0".encode_utf16().collect();
+    let proc_name = b"SRRemoveRestorePoint\0";
+
+    unsafe {
+        let module = LoadLibraryW(dll_name.as_ptr());
+        if module.is_null() {
+            let err = GetLastError();
+            return Err(format!(
+                "Failed to load SrClient.dll (Win32 error code {err})."
+            ));
+        }
+        let proc_ptr = GetProcAddress(module, proc_name.as_ptr());
+        if proc_ptr.is_null() {
+            let err = GetLastError();
+            let _ = FreeLibrary(module);
+            return Err(format!(
+                "Failed to resolve SRRemoveRestorePoint in SrClient.dll (Win32 error code {err})."
+            ));
+        }
+        let sr_remove: SrRemoveRestorePointFn = std::mem::transmute(proc_ptr);
+        let rc = sr_remove(sequence_number);
+        let _ = FreeLibrary(module);
+        if rc != 0 {
+            return Err(format!(
+                "SRRemoveRestorePoint({sequence_number}) failed with Win32 error code {rc}."
+            ));
+        }
+        Ok(())
+    }
+}
+
+#[cfg(not(target_os = "windows"))]
+fn call_sr_remove_restore_point(_sequence_number: u32) -> Result<(), String> {
+    Err("SRRemoveRestorePoint is only supported on Windows.".to_string())
+}
+
 pub fn remove_restore_point(sequence_number: u32) -> Result<(), String> {
     if !check_elevation().is_elevated {
         return Err(
@@ -1344,25 +1444,7 @@ pub fn remove_restore_point(sequence_number: u32) -> Result<(), String> {
         );
     }
 
-    let script = format!(
-        r#"$ErrorActionPreference = 'Stop'
-Add-Type -TypeDefinition @"
-using System;
-using System.Runtime.InteropServices;
-public static class SrClientNative {{
-    [DllImport("SrClient.dll", SetLastError = true)]
-    public static extern int SRRemoveRestorePoint(uint dwRPNum);
-}}
-"@
-$rc = [SrClientNative]::SRRemoveRestorePoint({sequence_number})
-if ($rc -ne 0) {{
-    throw "SRRemoveRestorePoint({sequence_number}) failed with Win32 error code $rc"
-}}
-'OK'"#
-    );
-
-    run_powershell(&script)?;
-    Ok(())
+    call_sr_remove_restore_point(sequence_number)
 }
 
 /// Handles "Yes, everything works" on the Post-Reboot Verification banner.
@@ -1379,26 +1461,63 @@ pub fn confirm_verification_ok() -> Result<VerificationActionResult, String> {
         });
     }
 
-    if let Some(seq) = pending.sequence_number {
-        remove_restore_point(seq)?;
+    let seqs = pending.all_sequence_numbers();
+    if seqs.is_empty() {
         clear_pending_verification()?;
-        Ok(VerificationActionResult {
-            ok: true,
-            simulated: false,
-            message: format!(
-                "Removed Vespera restore point #{seq} and kept snapshot {} permanently for instant rollback.",
-                pending.snapshot_id
-            ),
-        })
-    } else {
-        clear_pending_verification()?;
-        Ok(VerificationActionResult {
+        return Ok(VerificationActionResult {
             ok: true,
             simulated: false,
             message: "Cleared pending verification (no restore point sequence was recorded)."
                 .to_string(),
-        })
+        });
     }
+
+    let mut removed = Vec::new();
+    let mut failed = Vec::new();
+    let mut errors = Vec::new();
+    for seq in seqs {
+        match remove_restore_point(seq) {
+            Ok(()) => removed.push(seq),
+            Err(e) => {
+                failed.push(seq);
+                errors.push(format!("#{seq}: {e}"));
+            }
+        }
+    }
+
+    if !failed.is_empty() {
+        let updated = PendingVerification {
+            sequence_number: failed.last().copied(),
+            sequence_numbers: failed,
+            snapshot_id: pending.snapshot_id.clone(),
+            created_at: pending.created_at.clone(),
+            created_boot_time: pending.created_boot_time.clone(),
+            simulated: false,
+        };
+        let path = pending_verification_path()?;
+        if let Ok(json) = serde_json::to_string_pretty(&updated) {
+            let _ = write_file_atomic(&path, json.as_bytes());
+        }
+        return Err(format!(
+            "Failed removing restore point(s): {}",
+            errors.join("; ")
+        ));
+    }
+
+    clear_pending_verification()?;
+    let label = removed
+        .iter()
+        .map(|s| format!("#{s}"))
+        .collect::<Vec<_>>()
+        .join(", ");
+    Ok(VerificationActionResult {
+        ok: true,
+        simulated: false,
+        message: format!(
+            "Removed Vespera restore point(s) {label} and kept snapshot {} permanently for instant rollback.",
+            pending.snapshot_id
+        ),
+    })
 }
 
 /// Safe Dev-Mode simulator: performs read-only captures of 3 harmless keys/services,
@@ -1452,6 +1571,7 @@ pub fn simulate_verification_flow() -> Result<(Snapshot, VerificationState), Str
 
     let pending = PendingVerification {
         sequence_number: Some(9999),
+        sequence_numbers: vec![9999],
         snapshot_id: snapshot.id.clone(),
         created_at: Utc::now().to_rfc3339(),
         created_boot_time: past_boot,
@@ -1783,5 +1903,64 @@ mod tests {
         assert!(!is_valid_service_name(r"..\..\SOFTWARE\Test"));
         assert!(!is_valid_service_name("-delete"));
         assert!(!is_valid_service_name("foo\0bar"));
+    }
+
+    #[test]
+    fn pending_verification_merges_sequences_and_is_backwards_compatible() {
+        let legacy_json = r#"{
+            "sequence_number": 41,
+            "snapshot_id": "snap_old",
+            "created_at": "2026-12-30T10:00:00Z",
+            "created_boot_time": "2026-12-30T09:00:00Z",
+            "simulated": false
+        }"#;
+        let legacy: PendingVerification =
+            serde_json::from_str(legacy_json).expect("legacy JSON must deserialize cleanly");
+        assert!(legacy.sequence_numbers.is_empty());
+        assert_eq!(legacy.all_sequence_numbers(), vec![41]);
+
+        let next = PendingVerification {
+            sequence_number: Some(42),
+            sequence_numbers: vec![42, 41],
+            snapshot_id: "snap_new".to_string(),
+            created_at: "2026-12-30T11:00:00Z".to_string(),
+            created_boot_time: "2026-12-30T09:00:00Z".to_string(),
+            simulated: false,
+        };
+        let merged = merge_pending_verification(Some(&legacy), &next);
+        assert_eq!(merged.snapshot_id, "snap_new");
+        assert_eq!(merged.sequence_number, Some(42));
+        assert_eq!(merged.sequence_numbers, vec![41, 42]);
+
+        let sim = PendingVerification {
+            sequence_number: Some(9999),
+            sequence_numbers: vec![9999],
+            snapshot_id: "snap_sim".to_string(),
+            created_at: "2026-12-30T12:00:00Z".to_string(),
+            created_boot_time: "2026-12-30T09:00:00Z".to_string(),
+            simulated: true,
+        };
+        let sim_merged = merge_pending_verification(Some(&merged), &sim);
+        assert_eq!(sim_merged.sequence_numbers, vec![9999]);
+    }
+
+    #[test]
+    fn apply_revert_item_rejects_disallowed_nic_and_invalid_dns() {
+        let bad_nic = SnapshotItem::NicProperty {
+            interface_alias: "Wi-Fi".to_string(),
+            keyword: "UnsafeCustomKeyword".to_string(),
+            display_name: "Unsafe".to_string(),
+            original_value: "0".to_string(),
+        };
+        let err = apply_revert_item(&bad_nic).expect_err("disallowed NIC keyword must fail");
+        assert!(err.contains("allowlist"));
+
+        let bad_dns = SnapshotItem::Dns {
+            interface_alias: "Wi-Fi".to_string(),
+            dhcp: false,
+            servers: vec!["1.1.1.1".to_string(), "bad-ip;whoami".to_string()],
+        };
+        let err = apply_revert_item(&bad_dns).expect_err("invalid DNS IP must fail");
+        assert!(err.contains("Invalid DNS IP"));
     }
 }

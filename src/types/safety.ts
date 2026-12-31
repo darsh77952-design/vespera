@@ -46,6 +46,7 @@ export interface Snapshot {
 
 export interface PendingVerification {
   sequence_number: number | null;
+  sequence_numbers?: number[];
   snapshot_id: string;
   created_at: string;
   created_boot_time: string;

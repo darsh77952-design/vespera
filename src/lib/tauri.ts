@@ -1015,16 +1015,21 @@ export async function cleanCaches(
 
 export async function runHealthTool(
   tool: string,
-  osDriveIsSsd: boolean
+  osDriveIsSsd: boolean,
+  dryRun: boolean
 ): Promise<HealthToolResult> {
   if (isDevMock()) {
     return {
       tool,
       ok: true,
-      output: `[DEV MOCK] ${tool} (osDriveIsSsd=${String(osDriveIsSsd)}): No OS command executed.`,
+      output: `[DEV MOCK] ${dryRun ? "[DRY-RUN] " : ""}${tool} (osDriveIsSsd=${String(osDriveIsSsd)}): No OS command executed.`,
     };
   }
-  return invoke<HealthToolResult>("run_health_tool", { tool, osDriveIsSsd });
+  return invoke<HealthToolResult>("run_health_tool", {
+    tool,
+    osDriveIsSsd,
+    dryRun,
+  });
 }
 
 export async function scanWingetUpgrades(): Promise<WingetUpgradeRow[]> {
@@ -1048,12 +1053,13 @@ export async function scanWingetUpgrades(): Promise<WingetUpgradeRow[]> {
 }
 
 export async function runWingetUpgrade(
-  packageId: string | null
+  packageId: string | null,
+  dryRun: boolean
 ): Promise<string> {
   if (isDevMock()) {
-    return `[DEV MOCK] Would run winget upgrade ${packageId ?? "--all"}`;
+    return `[DRY-RUN] Would run winget upgrade ${packageId ?? "--all"}${dryRun ? "" : " (dev mock)"}`;
   }
-  return invoke<string>("run_winget_upgrade", { packageId });
+  return invoke<string>("run_winget_upgrade", { packageId, dryRun });
 }
 
 export async function exportProfileJson(
@@ -1182,6 +1188,7 @@ export async function executeTweaks(
         : null,
       snapshot_id: null,
       restore_point_seq: null,
+      restore_point_warning: null,
       log_path: null,
       reboot_required: selected.some((t) => t.reboot_required && !t.already_applied),
       applied_count,

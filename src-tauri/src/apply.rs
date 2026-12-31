@@ -14,9 +14,9 @@ use crate::elevation::check_elevation;
 use crate::process::run_hidden;
 use crate::safety::{
     apply_powercfg_value, capture_powercfg_state, capture_registry_state, capture_service_state,
-    capture_snapshot, create_restore_point, ensure_storage_dirs, get_last_boot_time, hex_to_bytes,
-    logs_dir, read_action_diff_bridge, save_pending_verification, write_file_atomic,
-    PendingVerification, Snapshot, SnapshotItem,
+    capture_snapshot, create_restore_point, delete_snapshot, ensure_storage_dirs,
+    get_last_boot_time, hex_to_bytes, logs_dir, read_action_diff_bridge, save_pending_verification,
+    write_file_atomic, PendingVerification, Snapshot, SnapshotItem,
 };
 
 static LOG_COUNTER: AtomicU64 = AtomicU64::new(0);
@@ -37,6 +37,7 @@ pub struct ApplyReport {
     pub forced_dry_run_reason: Option<String>,
     pub snapshot_id: Option<String>,
     pub restore_point_seq: Option<u32>,
+    pub restore_point_warning: Option<String>,
     pub log_path: Option<String>,
     pub reboot_required: bool,
     pub applied_count: usize,
@@ -162,6 +163,10 @@ fn write_log_file(report: &ApplyReport) -> Result<String, String> {
                 .map(|s| s.to_string())
                 .unwrap_or_else(|| "none".to_string())
         ),
+        format!(
+            "Restore Point Warning: {}",
+            report.restore_point_warning.as_deref().unwrap_or("none")
+        ),
         String::new(),
     ];
 
@@ -179,6 +184,12 @@ fn write_log_file(report: &ApplyReport) -> Result<String, String> {
 
 type PendingAction<'a> = (&'a str, &'a str, bool, &'a TweakAction, String, String, Option<String>);
 
+struct LiveRunOutcome {
+    snapshot: Option<Snapshot>,
+    restore_point_seq: Option<u32>,
+    restore_point_warning: Option<String>,
+}
+
 #[allow(clippy::too_many_arguments)]
 fn run_live_actions_with<FC, FR, FS, FE>(
     selected_count: usize,
@@ -191,7 +202,7 @@ fn run_live_actions_with<FC, FR, FS, FE>(
     mut restore_point_fn: FR,
     mut save_snapshot_fn: FS,
     mut exec_fn: FE,
-) -> Result<(Option<Snapshot>, Option<u32>), String>
+) -> Result<LiveRunOutcome, String>
 where
     FC: FnMut(&TweakAction) -> Result<SnapshotItem, String>,
     FR: FnMut(&str) -> Result<u32, String>,
@@ -224,10 +235,17 @@ where
     }
 
     if capturable_actions.is_empty() {
-        return Ok((None, None));
+        return Ok(LiveRunOutcome {
+            snapshot: None,
+            restore_point_seq: None,
+            restore_point_warning: None,
+        });
     }
 
-    let restore_point_seq = restore_point_fn("Vespera Pre-Optimization").ok();
+    let (restore_point_seq, restore_point_warning) = match restore_point_fn("Vespera Pre-Optimization") {
+        Ok(seq) => (Some(seq), None),
+        Err(err) => (None, Some(err)),
+    };
 
     // Persist the pre-change snapshot BEFORE executing any mutation.
     let snapshot = save_snapshot_fn(
@@ -264,7 +282,11 @@ where
         }
     }
 
-    Ok((Some(snapshot), restore_point_seq))
+    Ok(LiveRunOutcome {
+        snapshot: Some(snapshot),
+        restore_point_seq,
+        restore_point_warning,
+    })
 }
 
 pub fn execute_tweaks(
@@ -298,6 +320,7 @@ pub fn execute_tweaks(
             forced_dry_run_reason: forced_reason,
             snapshot_id: None,
             restore_point_seq: None,
+            restore_point_warning: None,
             log_path: None,
             reboot_required: false,
             applied_count: 0,
@@ -314,15 +337,6 @@ pub fn execute_tweaks(
     let mut reboot_required = false;
 
     // Track which actions are eligible & not already applied
-    type PendingAction<'a> = (
-        &'a str,
-        &'a str,
-        bool,
-        &'a TweakAction,
-        String,
-        String,
-        Option<String>,
-    );
     let mut pending_actions: Vec<PendingAction<'_>> = Vec::new();
     let mut power_cache: HashMap<String, Result<String, String>> = HashMap::new();
 
@@ -412,6 +426,7 @@ pub fn execute_tweaks(
             forced_dry_run_reason: forced_reason,
             snapshot_id: None,
             restore_point_seq: None,
+            restore_point_warning: None,
             log_path: None,
             reboot_required,
             applied_count,
@@ -422,7 +437,11 @@ pub fn execute_tweaks(
     }
 
     // Live Elevated Mode: capture JSON snapshot + create System Restore point BEFORE editing
-    let (snapshot, restore_point_seq) = run_live_actions_with(
+    let LiveRunOutcome {
+        mut snapshot,
+        restore_point_seq,
+        restore_point_warning,
+    } = run_live_actions_with(
         selected.len(),
         pending_actions,
         &mut entries,
@@ -435,10 +454,18 @@ pub fn execute_tweaks(
         execute_action,
     )?;
 
+    if applied_count == 0 {
+        if let Some(ref snap) = snapshot {
+            let _ = delete_snapshot(&snap.id);
+        }
+        snapshot = None;
+    }
+
     if let (Some(snap), Some(seq)) = (&snapshot, restore_point_seq) {
         if let Ok(boot_time) = get_last_boot_time() {
             let pending = PendingVerification {
                 sequence_number: Some(seq),
+                sequence_numbers: vec![seq],
                 snapshot_id: snap.id.clone(),
                 created_at: Utc::now().to_rfc3339(),
                 created_boot_time: boot_time,
@@ -453,6 +480,7 @@ pub fn execute_tweaks(
         forced_dry_run_reason: None,
         snapshot_id: snapshot.map(|s| s.id),
         restore_point_seq,
+        restore_point_warning,
         log_path: None,
         reboot_required,
         applied_count,
@@ -671,7 +699,11 @@ mod tests {
         let mut captured_idx = 0usize;
         let mut exec_idx = 0usize;
 
-        let (snapshot, rp_seq) = run_live_actions_with(
+        let LiveRunOutcome {
+            snapshot,
+            restore_point_seq: rp_seq,
+            restore_point_warning: rp_warn,
+        } = run_live_actions_with(
             3,
             pending,
             &mut entries,
@@ -721,6 +753,7 @@ mod tests {
         assert!(save_pos < first_exec_pos, "snapshot must be saved before first mutation");
 
         assert_eq!(rp_seq, Some(101));
+        assert!(rp_warn.is_none());
         assert_eq!(applied_count, 2);
         assert_eq!(error_count, 1);
         assert!(!reboot_required, "failed tweak must not flip reboot_required");
@@ -772,7 +805,7 @@ mod tests {
         let mut reboot_required = false;
         let mut executed_names = Vec::new();
 
-        let (snapshot, _) = run_live_actions_with(
+        let LiveRunOutcome { snapshot, .. } = run_live_actions_with(
             2,
             pending,
             &mut entries,

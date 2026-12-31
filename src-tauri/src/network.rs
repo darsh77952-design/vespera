@@ -6,7 +6,7 @@ use tokio::net::UdpSocket;
 
 use crate::elevation::check_elevation;
 use crate::process::{ps_escape, run_hidden_output_timeout, run_powershell_timeout};
-use crate::safety::{capture_dns_state, capture_nic_property_state, capture_snapshot};
+use crate::safety::{capture_dns_state, capture_nic_property_state, capture_snapshot, delete_snapshot};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ActiveAdapterDetail {
@@ -52,7 +52,7 @@ pub struct DnsApplyResult {
 }
 
 /// Safe whitelist of recognized NIC advanced property keywords (zero snake-oil TCP hacks).
-const SAFE_NIC_KEYWORDS: &[(&str, &str)] = &[
+pub const SAFE_NIC_KEYWORDS: &[(&str, &str)] = &[
     ("*EEE", "Energy-Efficient Ethernet reduces idle link power. Disabling may slightly raise laptop power draw."),
     ("EEE", "Energy-Efficient Ethernet reduces idle link power. Disabling may slightly raise laptop power draw."),
     ("*EnergyEfficientEthernet", "Energy-Efficient Ethernet reduces idle link power. Disabling may slightly raise laptop power draw."),
@@ -65,6 +65,12 @@ const SAFE_NIC_KEYWORDS: &[(&str, &str)] = &[
     ("EnablePME", "Allows adapter power-management events to wake the system."),
     ("*PMARPOffload", "Offloads ARP replies while asleep. Disable only if troubleshooting sleep disconnects."),
 ];
+
+pub fn is_safe_nic_keyword(keyword: &str) -> bool {
+    SAFE_NIC_KEYWORDS
+        .iter()
+        .any(|(allowed, _)| allowed.eq_ignore_ascii_case(keyword))
+}
 
 pub fn list_active_adapters() -> Result<Vec<ActiveAdapterDetail>, String> {
     let script = r#"$ErrorActionPreference = 'SilentlyContinue'
@@ -368,7 +374,10 @@ pub fn apply_dns_servers(
             .join(",");
         format!("Set-DnsClientServerAddress -InterfaceAlias '{alias_esc}' -ServerAddresses @({list})")
     };
-    run_powershell_timeout(&script, Duration::from_secs(30))?;
+    if let Err(err) = run_powershell_timeout(&script, Duration::from_secs(30)) {
+        let _ = delete_snapshot(&snap.id);
+        return Err(err);
+    }
 
     Ok(DnsApplyResult {
         dry_run: false,
@@ -462,10 +471,7 @@ pub fn set_nic_property(
     display_value: &str,
     requested_dry_run: bool,
 ) -> Result<DnsApplyResult, String> {
-    if !SAFE_NIC_KEYWORDS
-        .iter()
-        .any(|(allowed, _)| allowed.eq_ignore_ascii_case(keyword))
-    {
+    if !is_safe_nic_keyword(keyword) {
         return Err(format!("Property '{keyword}' is not in the safe NIC allowlist."));
     }
 
@@ -495,7 +501,10 @@ pub fn set_nic_property(
     let script = format!(
         "Set-NetAdapterAdvancedProperty -Name '{alias_esc}' -RegistryKeyword '{kw_esc}' -DisplayValue '{val_esc}'"
     );
-    run_powershell_timeout(&script, Duration::from_secs(30))?;
+    if let Err(err) = run_powershell_timeout(&script, Duration::from_secs(30)) {
+        let _ = delete_snapshot(&snap.id);
+        return Err(err);
+    }
 
     Ok(DnsApplyResult {
         dry_run: false,

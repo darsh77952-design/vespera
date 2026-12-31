@@ -88,6 +88,7 @@ export interface ApplyReport {
   forced_dry_run_reason: string | null;
   snapshot_id: string | null;
   restore_point_seq: number | null;
+  restore_point_warning: string | null;
   log_path: string | null;
   reboot_required: boolean;
   applied_count: number;

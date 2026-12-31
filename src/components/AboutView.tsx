@@ -20,7 +20,7 @@ export function AboutView({ onNotify }: AboutViewProps) {
   return (
     <div className="h-full flex flex-col min-h-0">
       <div className="shrink-0 px-8 pt-6 pb-5 border-b border-white/[0.06]">
-        <div className="text-[13px] text-[#8C999C] mb-1">v0.1.2</div>
+        <div className="text-[13px] text-[#8C999C] mb-1">v{__APP_VERSION__}</div>
         <h1 className="text-[22px] leading-7 font-semibold text-[#F1F5F4] tracking-[-0.01em]">
           About Vespera
         </h1>

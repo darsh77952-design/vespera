@@ -253,10 +253,16 @@ async fn clean_caches(target_ids: Vec<String>, dry_run: bool) -> Result<CacheCle
 }
 
 #[tauri::command]
-async fn run_health_tool(tool: String, os_drive_is_ssd: bool) -> Result<HealthToolResult, String> {
-    tokio::task::spawn_blocking(move || maintenance::run_health_tool(&tool, os_drive_is_ssd))
-        .await
-        .map_err(|e| format!("Health tool panicked: {e}"))?
+async fn run_health_tool(
+    tool: String,
+    os_drive_is_ssd: bool,
+    dry_run: bool,
+) -> Result<HealthToolResult, String> {
+    tokio::task::spawn_blocking(move || {
+        maintenance::run_health_tool(&tool, os_drive_is_ssd, dry_run)
+    })
+    .await
+    .map_err(|e| format!("Health tool panicked: {e}"))?
 }
 
 #[tauri::command]
@@ -267,8 +273,11 @@ async fn scan_winget_upgrades() -> Result<Vec<WingetUpgradeRow>, String> {
 }
 
 #[tauri::command]
-async fn run_winget_upgrade(package_id: Option<String>) -> Result<String, String> {
-    tokio::task::spawn_blocking(move || maintenance::run_winget_upgrade(package_id))
+async fn run_winget_upgrade(
+    package_id: Option<String>,
+    dry_run: bool,
+) -> Result<String, String> {
+    tokio::task::spawn_blocking(move || maintenance::run_winget_upgrade(package_id, dry_run))
         .await
         .map_err(|e| format!("Winget upgrade panicked: {e}"))?
 }

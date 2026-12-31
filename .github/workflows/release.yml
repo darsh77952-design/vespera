@@ -5,17 +5,51 @@ on:
     tags:
       - "v*"
 
-permissions:
-  contents: write
-  id-token: write
-  attestations: write
+permissions: {}
 
 jobs:
-  release:
+  build_and_release:
     runs-on: windows-latest
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    outputs:
+      release_id: ${{ steps.publish.outputs.release_id }}
+      has_vt_key: ${{ env.HAS_VT_KEY }}
+    env:
+      HAS_VT_KEY: ${{ secrets.VT_API_KEY != '' }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+
+      - name: Verify tag matches single-source version files
+        shell: pwsh
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          if ($env:TAG -notmatch '^v(\d+\.\d+\.\d+)$') {
+            throw "Tag '$env:TAG' must follow vX.Y.Z format"
+          }
+          $expected = $Matches[1]
+          $expectedManifest = "$expected.0"
+
+          $pkgVersion = (Get-Content "package.json" -Raw | ConvertFrom-Json).version
+          $tauriVersion = (Get-Content "src-tauri/tauri.conf.json" -Raw | ConvertFrom-Json).version
+          $cargoToml = Get-Content "src-tauri/Cargo.toml" -Raw
+          if ($cargoToml -notmatch '(?m)^version\s*=\s*"([^"]+)"') {
+            throw "Could not parse version from src-tauri/Cargo.toml"
+          }
+          $cargoVersion = $Matches[1]
+
+          [xml]$manifest = Get-Content "src-tauri/vespera.manifest" -Raw
+          $manifestVersion = $manifest.assembly.assemblyIdentity.version
+
+          Write-Host "Tag: $expected | package.json: $pkgVersion | Cargo.toml: $cargoVersion | tauri.conf.json: $tauriVersion | manifest: $manifestVersion"
+          if ($pkgVersion -ne $expected) { throw "package.json version ($pkgVersion) != tag ($expected)" }
+          if ($cargoVersion -ne $expected) { throw "src-tauri/Cargo.toml version ($cargoVersion) != tag ($expected)" }
+          if ($tauriVersion -ne $expected) { throw "src-tauri/tauri.conf.json version ($tauriVersion) != tag ($expected)" }
+          if ($manifestVersion -ne $expectedManifest) { throw "src-tauri/vespera.manifest version ($manifestVersion) != $expectedManifest" }
 
       - name: Setup Node.js
         uses: actions/setup-node@v4
@@ -44,6 +78,11 @@ jobs:
 
       - name: Run unit tests
         run: cargo test --manifest-path src-tauri/Cargo.toml --lib
+
+      - name: Run elevated HKCU round-trip test
+        env:
+          VESPERA_CI_ELEVATED_TEST: "1"
+        run: cargo test --manifest-path src-tauri/Cargo.toml --lib ci_elevated_hkcu_roundtrip -- --exact --nocapture
 
       - name: Build portable executable
         run: npm run tauri build -- --no-bundle
@@ -84,6 +123,14 @@ jobs:
         uses: actions/attest-build-provenance@v4
         with:
           subject-path: src-tauri/target/release/vespera.exe
+
+      - name: Upload executable artifact for VirusTotal scan
+        if: ${{ env.HAS_VT_KEY == 'true' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: vespera-release-exe
+          path: src-tauri/target/release/vespera.exe
+          retention-days: 1
 
       - name: Publish GitHub Release
         id: publish
@@ -132,14 +179,24 @@ jobs:
           $releaseId = gh api "repos/$env:REPO/releases/tags/$env:TAG" --jq ".id"
           "release_id=$releaseId" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
 
+  virustotal:
+    needs: build_and_release
+    if: ${{ needs.build_and_release.outputs.has_vt_key == 'true' }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Download release executable artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: vespera-release-exe
+          path: dist-exe
+
       - name: Optional VirusTotal scan
-        env:
-          VT_API_KEY: ${{ secrets.VT_API_KEY }}
-        if: ${{ env.VT_API_KEY != '' }}
         uses: cssnr/virustotal-action@v2
         with:
           vt_api_key: ${{ secrets.VT_API_KEY }}
-          file_globs: src-tauri/target/release/vespera.exe
-          release_id: ${{ steps.publish.outputs.release_id }}
+          file_globs: dist-exe/vespera.exe
+          release_id: ${{ needs.build_and_release.outputs.release_id }}
           sha256: "true"
           update_release: "true"

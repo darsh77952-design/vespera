@@ -275,13 +275,35 @@ pub fn clean_caches(target_ids: Vec<String>, requested_dry_run: bool) -> CacheCl
     }
 }
 
-pub fn run_health_tool(tool: &str, os_drive_is_ssd: bool) -> Result<HealthToolResult, String> {
+pub fn run_health_tool(
+    tool: &str,
+    os_drive_is_ssd: bool,
+    dry_run: bool,
+) -> Result<HealthToolResult, String> {
+    let preview_cmd = match tool {
+        "dism_check" => "DISM.exe /Online /Cleanup-Image /CheckHealth",
+        "dism_restore" => "DISM.exe /Online /Cleanup-Image /RestoreHealth",
+        "sfc_scan" => "sfc.exe /scannow",
+        "ssd_trim" => {
+            if !os_drive_is_ssd {
+                return Err("SSD ReTrim is blocked because the OS drive was not detected as an SSD/NVMe drive.".to_string());
+            }
+            "Optimize-Volume -DriveLetter $env:SystemDrive -ReTrim -Verbose"
+        }
+        other => return Err(format!("Unknown health tool: {other}")),
+    };
+
     let elevated = check_elevation().is_elevated;
-    if !elevated {
+    if dry_run || !elevated {
+        let suffix = if !elevated && !dry_run {
+            " (Standard privilege — Administrator required for live execution.)"
+        } else {
+            ""
+        };
         return Ok(HealthToolResult {
             tool: tool.to_string(),
-            ok: false,
-            output: "Administrator privileges are required to run Windows system repair and drive trim tools. Re-launch the release build as Administrator.".to_string(),
+            ok: true,
+            output: format!("[DRY-RUN] Would run: {preview_cmd}{suffix}"),
         });
     }
 
@@ -306,18 +328,13 @@ pub fn run_health_tool(tool: &str, os_drive_is_ssd: bool) -> Result<HealthToolRe
             Ok(out) => Ok(HealthToolResult { tool: tool.into(), ok: true, output: out }),
             Err(e) => Ok(HealthToolResult { tool: tool.into(), ok: false, output: e }),
         },
-        "ssd_trim" => {
-            if !os_drive_is_ssd {
-                return Err("SSD ReTrim is blocked because the OS drive was not detected as an SSD/NVMe drive.".to_string());
-            }
-            match run_powershell_timeout(
-                "$dl = if ($env:SystemDrive) { ($env:SystemDrive -replace ':', '').Trim() } else { 'C' }; if (-not $dl) { $dl = 'C' }; Optimize-Volume -DriveLetter $dl -ReTrim -Verbose *>&1 | Out-String",
-                Duration::from_secs(180),
-            ) {
-                Ok(out) => Ok(HealthToolResult { tool: tool.into(), ok: true, output: out }),
-                Err(e) => Ok(HealthToolResult { tool: tool.into(), ok: false, output: e }),
-            }
-        }
+        "ssd_trim" => match run_powershell_timeout(
+            "$dl = if ($env:SystemDrive) { ($env:SystemDrive -replace ':', '').Trim() } else { 'C' }; if (-not $dl) { $dl = 'C' }; Optimize-Volume -DriveLetter $dl -ReTrim -Verbose *>&1 | Out-String",
+            Duration::from_secs(180),
+        ) {
+            Ok(out) => Ok(HealthToolResult { tool: tool.into(), ok: true, output: out }),
+            Err(e) => Ok(HealthToolResult { tool: tool.into(), ok: false, output: e }),
+        },
         other => Err(format!("Unknown health tool: {other}")),
     }
 }
@@ -524,26 +541,41 @@ pub fn scan_winget_upgrades() -> Result<Vec<WingetUpgradeRow>, String> {
     Ok(parse_winget_table(&out))
 }
 
-pub fn run_winget_upgrade(package_id: Option<String>) -> Result<String, String> {
-    match package_id {
-        Some(id) => {
-            if !is_valid_package_id(&id) {
-                return Err(format!("Invalid winget package ID: '{id}'"));
-            }
-            run_hidden_timeout(
-                "winget.exe",
-                &[
-                    "upgrade",
-                    "--id",
-                    &id,
-                    "--exact",
-                    "--accept-source-agreements",
-                    "--accept-package-agreements",
-                    "--disable-interactivity",
-                ],
-                Duration::from_secs(300),
-            )
+pub fn run_winget_upgrade(package_id: Option<String>, dry_run: bool) -> Result<String, String> {
+    if let Some(ref id) = package_id {
+        if !is_valid_package_id(id) {
+            return Err(format!("Invalid winget package ID: '{id}'"));
         }
+    }
+
+    let elevated = check_elevation().is_elevated;
+    if dry_run || !elevated {
+        let cmd = match &package_id {
+            Some(id) => format!("winget upgrade --id {id} --exact"),
+            None => "winget upgrade --all".to_string(),
+        };
+        let suffix = if !elevated && !dry_run {
+            " (Standard privilege — Administrator required for live execution.)"
+        } else {
+            ""
+        };
+        return Ok(format!("[DRY-RUN] Would run: {cmd}{suffix}"));
+    }
+
+    match package_id {
+        Some(id) => run_hidden_timeout(
+            "winget.exe",
+            &[
+                "upgrade",
+                "--id",
+                &id,
+                "--exact",
+                "--accept-source-agreements",
+                "--accept-package-agreements",
+                "--disable-interactivity",
+            ],
+            Duration::from_secs(300),
+        ),
         None => run_hidden_timeout(
             "winget.exe",
             &[
@@ -621,7 +653,33 @@ LongApp                         Vendor.VeryLongPackageIdentifier.App 1.2.0    2.
     fn winget_rejects_flag_injection_package_id() {
         assert!(!is_valid_package_id("--force"));
         assert!(!is_valid_package_id("bad id"));
-        assert!(run_winget_upgrade(Some("--silent".into())).is_err());
+        assert!(run_winget_upgrade(Some("--silent".into()), true).is_err());
+    }
+
+    #[test]
+    fn maintenance_enforces_dry_run_without_spawning() {
+        let dism = run_health_tool("dism_check", true, true).expect("dism dry-run ok");
+        assert!(dism.ok);
+        assert!(dism.output.starts_with("[DRY-RUN]"));
+        assert!(dism.output.contains("DISM.exe"));
+
+        let sfc = run_health_tool("sfc_scan", true, true).expect("sfc dry-run ok");
+        assert!(sfc.ok);
+        assert!(sfc.output.starts_with("[DRY-RUN]"));
+
+        let trim = run_health_tool("ssd_trim", true, true).expect("trim dry-run ok");
+        assert!(trim.ok);
+        assert!(trim.output.starts_with("[DRY-RUN]"));
+        assert!(run_health_tool("ssd_trim", false, true).is_err());
+        assert!(run_health_tool("unknown_tool", true, true).is_err());
+
+        let single = run_winget_upgrade(Some("7zip.7zip".into()), true).expect("winget dry-run ok");
+        assert!(single.starts_with("[DRY-RUN]"));
+        assert!(single.contains("--id 7zip.7zip --exact"));
+
+        let all = run_winget_upgrade(None, true).expect("winget --all dry-run ok");
+        assert!(all.starts_with("[DRY-RUN]"));
+        assert!(all.contains("--all"));
     }
 
     #[test]
