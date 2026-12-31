@@ -33,14 +33,17 @@ Vespera contains **no snake-oil tweaks**, **no unofficial driver mirrors**, and 
   * Plain-English questionnaire tracks features you rely on (actively gating Printer, Xbox / Game Pass, Bluetooth, Phone Link, and laptop battery life priority across 7 tweaks; Microsoft Store, OneDrive, and Hyper-V / WSL2 / Virtualization are saved in profiles and left untouched by the current catalog).
   * **43 reversible tweaks** across Privacy & Telemetry, Services & Background, UI & Responsiveness, Gaming & Graphics, Memory & Storage (including dynamic `SvcHostSplitThresholdInKB` computed from actual RAM), and Power & Latency.
   * **No-regression diff engine:** Skips `Manual` service tweaks if already `Disabled`, skips numeric lower-is-better tweaks (`MenuShowDelay`, `SystemResponsiveness`) when already faster, skips `SvcHostSplitThresholdInKB` when already `>= RAM_KB`, and clears only bit `4` (`SKF_HOTKEYACTIVE`) on `StickyKeys\Flags` without overwriting custom flags.
+  * **Export Dry-Run Plan:** Save the planned changes as `.txt` or `.json` from Review before applying.
 * **Direct `Tweaks` Catalog View:** Searchable, category- and risk-filtered tweak list synced directly with Step 3.
 * **Dual Rollback Safety Net (`Safety`):**
   * Pre-change **JSON snapshots** in `%APPDATA%\Vespera\snapshots\` capturing exact registry existence/types/values, service startup types, DNS servers, NIC advanced properties, and `powercfg` settings for 1-click revert.
   * **Windows System Restore** creation (bypasses the 24-hour cooldown temporarily inside `try / finally`) with post-reboot verification that deletes **only** Vespera's recorded restore point via Win32 `SRRemoveRestorePoint`.
+  * **Sanitized Diagnostic Copy:** Copies a support summary from Safety or About that redacts usernames, computer name, and user paths, and omits NIC GUIDs and serials.
 * **Network & DNS (`Network`):** Async UDP DNS latency benchmark (Cloudflare, Google, Quad9, AdGuard, OpenDNS, and current ISP DNS), multi-adapter selector, snapshot-backed DNS apply / DHCP reset, safe allowlisted NIC advanced properties, and Dry-Run-aware DNS flush.
 * **Hybrid Driver Checker (`Drivers`):** Curated core driver inventory (including Eco-mode dGPUs), automatic read-only Windows Update Agent COM outdated check with device cross-matching, safe restore-point-backed in-app installs via Windows Update (post-reboot rollback uses System Restore / `rstrui.exe` rather than JSON revert), and official vendor download portals (`NVIDIA`, `Intel`, `AMD`, and inferred OEM support).
 * **Cleanup & Maintenance (`Cleanup`):** Reclaimable cache scanner (`%TEMP%`, `C:\Windows\Temp`, Windows Update download cache, DirectX/GPU shader caches), `winget upgrade` scanner/runner, `DISM` CheckHealth/RestoreHealth, `sfc /scannow`, and SSD-only `ReTrim`.
 * **Portable Profiles (`Settings`):** Schema-v1 `.json` export/import that strips machine-specific hardware IDs and NIC GUIDs and re-evaluates imported tweaks against the destination PC.
+* **Click-Only Update Check (`About`):** Manual button that checks GitHub Releases over native WinHTTP with zero background network calls.
 
 ## Portable Download & Verification
 
