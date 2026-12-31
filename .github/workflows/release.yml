@@ -126,7 +126,7 @@ jobs:
 
       - name: Upload executable artifact for VirusTotal scan
         if: ${{ env.HAS_VT_KEY == 'true' }}
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: vespera-release-exe
           path: src-tauri/target/release/vespera.exe
