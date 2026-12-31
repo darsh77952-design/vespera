@@ -1,8 +1,10 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
+  Check,
   ChevronDown,
   ChevronRight,
   Clock,
+  Copy,
   ExternalLink,
   FlaskConical,
   FolderOpen,
@@ -13,6 +15,7 @@ import {
   Trash2,
 } from "lucide-react";
 import {
+  collectDiagnosticInfo,
   deleteSnapshot,
   getSystemRestoreStatus,
   getVesperaDataPath,
@@ -107,15 +110,21 @@ export function SafetyView({
   const [expandedId, setExpandedId] = useState<string | null>(null);
   const [confirmRevertId, setConfirmRevertId] = useState<string | null>(null);
   const [revertReport, setRevertReport] = useState<RevertReport | null>(null);
+  const [copyingDiag, setCopyingDiag] = useState<boolean>(false);
+  const [copiedDiag, setCopiedDiag] = useState<boolean>(false);
 
   const mountedRef = useRef(true);
   const refreshSeqRef = useRef(0);
   const busyInFlightRef = useRef(false);
+  const copyTimerRef = useRef<number | null>(null);
 
   useEffect(() => {
     mountedRef.current = true;
     return () => {
       mountedRef.current = false;
+      if (copyTimerRef.current !== null) {
+        window.clearTimeout(copyTimerRef.current);
+      }
     };
   }, []);
 
@@ -266,6 +275,35 @@ export function SafetyView({
         tone: "error",
         text: err instanceof Error ? err.message : String(err),
       });
+    }
+  };
+
+  const handleCopyDiagnostics = async () => {
+    if (copyingDiag) return;
+    setCopyingDiag(true);
+    try {
+      const markdown = await collectDiagnosticInfo(effectiveDryRun);
+      await navigator.clipboard.writeText(markdown);
+      if (!mountedRef.current) return;
+      setCopiedDiag(true);
+      if (copyTimerRef.current !== null) {
+        window.clearTimeout(copyTimerRef.current);
+      }
+      copyTimerRef.current = window.setTimeout(() => {
+        if (mountedRef.current) setCopiedDiag(false);
+      }, 2000);
+      onNotify({
+        tone: "info",
+        text: "Copied sanitized diagnostic info to clipboard.",
+      });
+    } catch (err) {
+      if (!mountedRef.current) return;
+      onNotify({
+        tone: "error",
+        text: err instanceof Error ? err.message : String(err),
+      });
+    } finally {
+      if (mountedRef.current) setCopyingDiag(false);
     }
   };
 
@@ -645,6 +683,47 @@ export function SafetyView({
                     className="h-8 px-3 rounded-[4px] border border-white/[0.10] bg-white/[0.05] hover:bg-white/[0.09] text-[#F1F5F4] text-[13px] font-medium shrink-0 transition-colors duration-140 cursor-pointer"
                   >
                     Launch rstrui
+                  </button>
+                </div>
+
+                <div className="slate-row-interactive px-4 min-h-[72px] py-3 flex items-center justify-between gap-4">
+                  <div className="flex items-start gap-3 min-w-0">
+                    <Copy
+                      className="w-[18px] h-[18px] text-[#B0BCBE] shrink-0 mt-0.5"
+                      strokeWidth={1.5}
+                    />
+                    <div className="min-w-0">
+                      <div className="text-[15px] font-medium text-[#F1F5F4]">
+                        Diagnostic bundle
+                      </div>
+                      <div className="text-[13.5px] text-[#B0BCBE] mt-0.5">
+                        Copy sanitized Markdown info for GitHub bug reports.
+                      </div>
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    disabled={copyingDiag}
+                    onClick={() => void handleCopyDiagnostics()}
+                    className="h-8 px-3 rounded-[4px] border border-white/[0.10] bg-white/[0.05] hover:bg-white/[0.09] text-[#F1F5F4] text-[13px] font-medium inline-flex items-center gap-1.5 shrink-0 transition-colors duration-140 cursor-pointer disabled:opacity-50"
+                  >
+                    {copiedDiag ? (
+                      <>
+                        <Check
+                          className="w-3.5 h-3.5 text-[#7FA68F]"
+                          strokeWidth={2}
+                        />
+                        <span>Copied</span>
+                      </>
+                    ) : (
+                      <>
+                        <Copy
+                          className="w-3.5 h-3.5 text-[#B0BCBE]"
+                          strokeWidth={1.5}
+                        />
+                        <span>Copy diagnostic info</span>
+                      </>
+                    )}
                   </button>
                 </div>
               </div>

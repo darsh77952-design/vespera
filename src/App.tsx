@@ -453,6 +453,7 @@ export default function App() {
                 onBack={() => setActiveSection("questionnaire")}
                 onContinue={() => setActiveSection("apply")}
                 dryRun={dryRun || (elevation !== null && !elevation.is_elevated)}
+                onNotify={setNotice}
               />
             ) : activeSection === "apply" ? (
               <ApplyView
@@ -527,7 +528,10 @@ export default function App() {
                 onNotify={setNotice}
               />
             ) : (
-              <AboutView onNotify={setNotice} />
+              <AboutView
+                dryRun={dryRun || (elevation !== null && !elevation.is_elevated)}
+                onNotify={setNotice}
+              />
             )}
           </div>
         </main>

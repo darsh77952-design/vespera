@@ -1,5 +1,6 @@
 pub mod apply;
 pub mod catalog;
+pub mod diagnostics;
 pub mod drivers;
 pub mod elevation;
 pub mod hardware;
@@ -8,6 +9,7 @@ pub mod network;
 pub mod process;
 pub mod profiles;
 pub mod safety;
+pub mod updates;
 
 use std::sync::Mutex;
 use tauri::State;
@@ -26,6 +28,7 @@ use profiles::ProfileImportResult;
 use safety::{
     RevertReport, Snapshot, SystemRestoreStatus, VerificationActionResult, VerificationState,
 };
+use updates::UpdateCheckResult;
 
 pub struct AppState {
     pub hardware_cache: Mutex<Option<HardwareProfile>>,
@@ -310,6 +313,27 @@ async fn import_profile_json(
         .map_err(|e| format!("Profile import panicked: {e}"))?
 }
 
+// --- Updates & Diagnostics ---
+#[tauri::command]
+async fn check_for_updates() -> Result<UpdateCheckResult, String> {
+    tokio::task::spawn_blocking(updates::check_for_updates)
+        .await
+        .map_err(|e| format!("Update check panicked: {e}"))?
+}
+
+#[tauri::command]
+async fn collect_diagnostic_info(
+    dry_run: bool,
+    state: State<'_, AppState>,
+) -> Result<String, String> {
+    let cached_hw = state.hardware_cache.lock().ok().and_then(|c| c.clone());
+    tokio::task::spawn_blocking(move || {
+        diagnostics::collect_diagnostic_info(dry_run, cached_hw.as_ref())
+    })
+    .await
+    .map_err(|e| format!("Diagnostic collection panicked: {e}"))?
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let _ = safety::ensure_storage_dirs();
@@ -354,6 +378,8 @@ pub fn run() {
             run_winget_upgrade,
             export_profile_json,
             import_profile_json,
+            check_for_updates,
+            collect_diagnostic_info,
         ])
         .run(tauri::generate_context!())
         .expect("error while running Vespera");

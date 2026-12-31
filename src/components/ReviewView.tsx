@@ -6,11 +6,13 @@ import {
   Check,
   ChevronDown,
   ChevronRight,
+  Download,
   Lock,
   RefreshCw,
 } from "lucide-react";
 import type { NavSection } from "../types/hardware";
 import type { EvaluatedTweak, PresetName } from "../types/catalog";
+import type { AppNotice } from "./SafetyView";
 
 interface ReviewViewProps {
   tweaks: EvaluatedTweak[];
@@ -25,6 +27,7 @@ interface ReviewViewProps {
   onBack: () => void;
   onContinue: () => void;
   dryRun: boolean;
+  onNotify?: (notice: AppNotice | null) => void;
 }
 
 const WIZARD_STEPS: { id: NavSection; label: string }[] = [
@@ -72,6 +75,7 @@ export function ReviewView({
   onBack,
   onContinue,
   dryRun,
+  onNotify,
 }: ReviewViewProps) {
   const [showLocked, setShowLocked] = useState(false);
   const [expandedId, setExpandedId] = useState<string | null>(null);
@@ -124,6 +128,95 @@ export function ReviewView({
     onContinue();
   };
 
+  const triggerDownload = (content: string, mime: string, ext: "txt" | "json") => {
+    const dateStamp = new Date().toISOString().slice(0, 10);
+    const filename = `vespera-dry-run-plan-${dateStamp}.${ext}`;
+    const blob = new Blob([content], { type: mime });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = filename;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+    onNotify?.({
+      tone: "info",
+      text: `Exported dry-run plan (${selectedTweaks.length} selected tweak(s)) as ${filename}.`,
+    });
+  };
+
+  const handleExportPlan = (format: "txt" | "json") => {
+    if (selectedTweaks.length === 0 || loading) return;
+    const exportedAt = new Date().toISOString();
+    const pendingChangesCount = selectedTweaks.filter(
+      (t) => !t.already_applied
+    ).length;
+
+    if (format === "json") {
+      const payload = {
+        version: `v${__APP_VERSION__}`,
+        exported_at: exportedAt,
+        preset: activePreset,
+        summary: {
+          selected: selectedTweaks.length,
+          pending_changes: pendingChangesCount,
+          already_applied: alreadyAppliedCount,
+          reboot_required: rebootCount,
+        },
+        tweaks: selectedTweaks.map((t) => ({
+          id: t.id,
+          name: t.name,
+          category: t.category,
+          risk: t.risk,
+          reboot_required: t.reboot_required,
+          status: t.status,
+          already_applied: t.already_applied,
+          action_diffs: t.action_diffs.map((d) => ({
+            target: d.target,
+            current_value: d.current_value,
+            planned_value: d.planned_value,
+            already_applied: d.already_applied,
+          })),
+        })),
+      };
+      triggerDownload(
+        JSON.stringify(payload, null, 2),
+        "application/json",
+        "json"
+      );
+      return;
+    }
+
+    const lines: string[] = [
+      `Vespera Dry-Run Plan`,
+      `Version: v${__APP_VERSION__}`,
+      `Exported: ${exportedAt}`,
+      `Preset: ${activePreset}`,
+      `Summary: ${selectedTweaks.length} selected | ${pendingChangesCount} pending changes | ${alreadyAppliedCount} already applied | ${rebootCount} require reboot`,
+      "",
+    ];
+
+    for (const t of selectedTweaks) {
+      lines.push(`[${t.id}] ${t.name}`);
+      lines.push(
+        `  Category: ${t.category} | Risk: ${t.risk} | Reboot: ${
+          t.reboot_required ? "yes" : "no"
+        } | Status: ${t.status}${t.already_applied ? " (already applied)" : ""}`
+      );
+      for (const d of t.action_diffs) {
+        lines.push(
+          `  - ${d.target}: ${d.current_value} -> ${d.planned_value}${
+            d.already_applied ? " (no change needed)" : ""
+          }`
+        );
+      }
+      lines.push("");
+    }
+
+    triggerDownload(lines.join("\n"), "text/plain;charset=utf-8", "txt");
+  };
+
   return (
     <div className="h-full flex flex-col min-h-0 relative">
       {/* Header */}
@@ -167,18 +260,38 @@ export function ReviewView({
           </p>
         </div>
 
-        <button
-          type="button"
-          onClick={onReload}
-          disabled={loading}
-          className="h-8 px-3 rounded-[4px] text-[13.5px] font-medium text-[#B0BCBE] hover:text-[#F1F5F4] hover:bg-white/[0.06] flex items-center gap-1.5 transition-colors duration-140 cursor-pointer disabled:opacity-50"
-        >
-          <RefreshCw
-            className={`w-4 h-4 shrink-0 ${loading ? "animate-spin" : ""}`}
-            strokeWidth={1.5}
-          />
-          <span>Refresh states</span>
-        </button>
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            onClick={() => handleExportPlan("txt")}
+            disabled={selectedIds.length === 0 || loading}
+            className="h-8 px-3 rounded-[4px] border border-white/[0.10] bg-white/[0.05] hover:bg-white/[0.09] text-[#F1F5F4] text-[13px] font-medium flex items-center gap-1.5 transition-colors duration-140 cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed"
+          >
+            <Download className="w-3.5 h-3.5 text-[#B0BCBE] shrink-0" strokeWidth={1.5} />
+            <span>Export .txt</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => handleExportPlan("json")}
+            disabled={selectedIds.length === 0 || loading}
+            className="h-8 px-3 rounded-[4px] border border-white/[0.10] bg-white/[0.05] hover:bg-white/[0.09] text-[#F1F5F4] text-[13px] font-medium flex items-center gap-1.5 transition-colors duration-140 cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed"
+          >
+            <Download className="w-3.5 h-3.5 text-[#B0BCBE] shrink-0" strokeWidth={1.5} />
+            <span>Export .json</span>
+          </button>
+          <button
+            type="button"
+            onClick={onReload}
+            disabled={loading}
+            className="h-8 px-3 rounded-[4px] text-[13.5px] font-medium text-[#B0BCBE] hover:text-[#F1F5F4] hover:bg-white/[0.06] flex items-center gap-1.5 transition-colors duration-140 cursor-pointer disabled:opacity-50"
+          >
+            <RefreshCw
+              className={`w-4 h-4 shrink-0 ${loading ? "animate-spin" : ""}`}
+              strokeWidth={1.5}
+            />
+            <span>Refresh states</span>
+          </button>
+        </div>
       </div>
 
       {/* Body */}

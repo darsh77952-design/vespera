@@ -146,3 +146,11 @@ export interface ProfileImportResult {
   dropped_protected: string[];
   dropped_unknown: string[];
 }
+
+export interface UpdateCheckResult {
+  current_version: string;
+  latest_version: string;
+  update_available: boolean;
+  release_url: string;
+  published_at: string | null;
+}

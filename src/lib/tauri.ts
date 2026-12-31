@@ -27,6 +27,7 @@ import type {
   NicPropertyInfo,
   PendingDriverUpdate,
   ProfileImportResult,
+  UpdateCheckResult,
   VesperaProfile,
   WingetUpgradeRow,
 } from "../types/system";
@@ -1206,4 +1207,50 @@ export async function executeTweaks(
     answers: _answers,
     dryRun,
   });
+}
+
+export async function checkForUpdates(): Promise<UpdateCheckResult> {
+  if (isDevMock()) {
+    return {
+      current_version: __APP_VERSION__,
+      latest_version: __APP_VERSION__,
+      update_available: false,
+      release_url: "https://github.com/darsh77952-design/vespera/releases/latest",
+      published_at: null,
+    };
+  }
+  if (!isTauriRuntime()) {
+    throw new Error("Tauri backend is not attached.");
+  }
+  return invoke<UpdateCheckResult>("check_for_updates");
+}
+
+export async function collectDiagnosticInfo(dryRun: boolean): Promise<string> {
+  if (isDevMock()) {
+    return [
+      "## Vespera Diagnostic Info",
+      `- **Version:** v${__APP_VERSION__} (debug)`,
+      "- **Elevation:** standard",
+      `- **Dry-Run:** ${dryRun ? "enabled" : "disabled"}`,
+      "",
+      "### Hardware Summary",
+      "- **OS:** Windows 11 (Windows 11 Home) 24H2 — build 26100.3194",
+      "- **Form factor:** Laptop",
+      "- **CPU:** Intel(R) Core(TM) i7-13700HX (16 cores / 24 threads)",
+      "- **RAM:** 16GB (16 GB)",
+      "- **Storage:** NVMe SSD (NVMe)",
+      "- **GPU:** NVIDIA (active), Intel (active)",
+      "",
+      "### Safety State",
+      `- **Snapshots:** ${getDevMock().snapshots.length}`,
+      "- **Pending verification:** false (tracked restore points: 0)",
+      "",
+      "### Recent Log (last 20 lines)",
+      "No execution logs yet.",
+    ].join("\n");
+  }
+  if (!isTauriRuntime()) {
+    throw new Error("Tauri backend is not attached.");
+  }
+  return invoke<string>("collect_diagnostic_info", { dryRun });
 }
