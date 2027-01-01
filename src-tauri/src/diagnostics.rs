@@ -39,30 +39,34 @@ fn replace_ascii_ci(haystack: &str, needle: &str, replacement: &str) -> String {
     out
 }
 
-/// Redacts any `C:\Users\<name>\` (or `C:/Users/<name>/`) segment case-insensitively.
+/// Redacts any `<Drive>:\Users\<name>\` (or `<Drive>:/Users/<name>/`) segment case-insensitively
+/// for any ASCII drive letter (`A`-`Z`), preserving `<DRIVE>:\Users\<redacted>\`.
 fn redact_users_paths(input: &str) -> String {
-    let prefix = "c:\\users\\";
-    let prefix_fwd = "c:/users/";
+    const PREFIX_LEN: usize = 9; // e.g. "C:\\Users\\"
     let bytes = input.as_bytes();
     let mut out = String::with_capacity(input.len());
     let mut i = 0;
 
     while i < bytes.len() {
-        let matched = if i + prefix.len() <= bytes.len()
+        let matched = if i + PREFIX_LEN <= bytes.len()
             && input.is_char_boundary(i)
-            && input.is_char_boundary(i + prefix.len())
-            && (bytes[i..i + prefix.len()].eq_ignore_ascii_case(prefix.as_bytes())
-                || bytes[i..i + prefix_fwd.len()].eq_ignore_ascii_case(prefix_fwd.as_bytes()))
+            && input.is_char_boundary(i + PREFIX_LEN)
+            && bytes[i].is_ascii_alphabetic()
+            && bytes[i + 1] == b':'
+            && ((bytes[i + 2] == b'\\' && bytes[i + 8] == b'\\')
+                || (bytes[i + 2] == b'/' && bytes[i + 8] == b'/'))
+            && bytes[i + 3..i + 8].eq_ignore_ascii_case(b"users")
         {
-            Some(i + prefix.len())
+            Some((bytes[i].to_ascii_uppercase() as char, i + PREFIX_LEN))
         } else {
             None
         };
 
-        if let Some(after_prefix) = matched {
+        if let Some((drive, after_prefix)) = matched {
             let rest = &input[after_prefix..];
             if let Some(sep_offset) = rest.find(['\\', '/']) {
-                out.push_str("C:\\Users\\<redacted>");
+                out.push(drive);
+                out.push_str(":\\Users\\<redacted>");
                 let sep_char = rest[sep_offset..].chars().next().unwrap();
                 out.push(sep_char);
                 i = after_prefix + sep_offset + sep_char.len_utf8();
@@ -406,5 +410,15 @@ mod tests {
         assert!(!scrubbed.contains("SECRET-SERIAL-SSD-001"));
         assert!(!scrubbed.contains("PCI\\VEN_10DE&DEV_9999"));
         assert!(!scrubbed.contains("AliceUser"));
+    }
+
+    #[test]
+    fn redact_users_paths_handles_any_drive_letter() {
+        let raw = r"Log at D:\Users\Bob\file.txt and e:/users/carol/notes.log";
+        let redacted = redact_users_paths(raw);
+        assert_eq!(
+            redacted,
+            r"Log at D:\Users\<redacted>\file.txt and E:\Users\<redacted>/notes.log"
+        );
     }
 }

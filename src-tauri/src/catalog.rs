@@ -1,5 +1,6 @@
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
+use std::sync::OnceLock;
 
 use crate::hardware::HardwareProfile;
 use crate::safety::{capture_powercfg_state, capture_registry_state, capture_service_state, SnapshotItem};
@@ -240,9 +241,20 @@ pub struct EvaluatedTweak {
     pub action_diffs: Vec<ActionDiffPreview>,
 }
 
+static CATALOG_CACHE: OnceLock<Result<Vec<TweakDefinition>, String>> = OnceLock::new();
+
+pub fn load_catalog_ref() -> Result<&'static [TweakDefinition], String> {
+    CATALOG_CACHE
+        .get_or_init(|| {
+            serde_json::from_str(CATALOG_JSON)
+                .map_err(|e| format!("Failed to parse bundled tweaks_catalog.json: {e}"))
+        })
+        .as_deref()
+        .map_err(Clone::clone)
+}
+
 pub fn load_catalog() -> Result<Vec<TweakDefinition>, String> {
-    serde_json::from_str(CATALOG_JSON)
-        .map_err(|e| format!("Failed to parse bundled tweaks_catalog.json: {e}"))
+    load_catalog_ref().map(|c| c.to_vec())
 }
 
 /// Computes SvcHostSplitThresholdInKB dynamically from detected physical RAM.
@@ -706,12 +718,12 @@ pub fn evaluate_catalog(
     ctx: &ProfileContext,
     answers: &QuestionnaireAnswers,
 ) -> Result<Vec<EvaluatedTweak>, String> {
-    let catalog = load_catalog()?;
+    let catalog = load_catalog_ref()?;
     let mut power_cache: HashMap<String, Result<String, String>> = HashMap::new();
     let mut out = Vec::with_capacity(catalog.len());
 
     for tweak in catalog {
-        let (status, reason) = evaluate_tweak_status(&tweak, ctx, answers);
+        let (status, reason) = evaluate_tweak_status(tweak, ctx, answers);
         let resolved_actions: Vec<TweakAction> = tweak
             .actions
             .iter()
@@ -748,17 +760,17 @@ pub fn evaluate_catalog(
         let tech_summary = resolve_tokens(&tweak.technical_summary, &ctx.hardware);
 
         out.push(EvaluatedTweak {
-            id: tweak.id,
-            name: tweak.name,
-            category: tweak.category,
-            description: tweak.description,
+            id: tweak.id.clone(),
+            name: tweak.name.clone(),
+            category: tweak.category.clone(),
+            description: tweak.description.clone(),
             technical_summary: tech_summary,
-            risk: tweak.risk,
+            risk: tweak.risk.clone(),
             reboot_required: tweak.reboot_required,
-            os_support: tweak.os_support,
+            os_support: tweak.os_support.clone(),
             status,
             reason,
-            presets: tweak.presets,
+            presets: tweak.presets.clone(),
             already_applied,
             actions: resolved_actions,
             action_diffs,

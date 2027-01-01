@@ -11,6 +11,7 @@ import { openUrl } from "@tauri-apps/plugin-opener";
 import {
   checkForUpdates,
   collectDiagnosticInfo,
+  isTauriRuntime,
   openVesperaFolder,
 } from "../lib/tauri";
 import type { UpdateCheckResult } from "../types/system";
@@ -73,6 +74,10 @@ export function AboutView({ dryRun, onNotify }: AboutViewProps) {
   };
 
   const handleOpenRelease = async (url: string) => {
+    if (!isTauriRuntime()) {
+      window.open(url, "_blank", "noopener,noreferrer");
+      return;
+    }
     try {
       await openUrl(url);
     } catch (err) {

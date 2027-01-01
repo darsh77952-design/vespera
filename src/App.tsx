@@ -80,6 +80,7 @@ export default function App() {
   const [activePreset, setActivePreset] = useState<PresetName>("Balanced");
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
   const hasInitRef = useRef<boolean>(false);
+  const catalogDebounceStartedRef = useRef<boolean>(false);
 
   const [applyReport, setApplyReport] = useState<ApplyReport | null>(null);
   const [applyRunning, setApplyRunning] = useState<boolean>(false);
@@ -223,9 +224,18 @@ export default function App() {
   }, [activeSection]);
 
   useEffect(() => {
-    if (profileContext) {
+    if (!profileContext) return;
+    if (!catalogDebounceStartedRef.current) {
+      catalogDebounceStartedRef.current = true;
       void refreshCatalog(profileContext, answers);
+      return;
     }
+    const timer = window.setTimeout(() => {
+      void refreshCatalog(profileContext, answers);
+    }, 180);
+    return () => {
+      window.clearTimeout(timer);
+    };
   }, [profileContext, answers, refreshCatalog]);
 
   const handleSelectPreset = (preset: PresetName) => {

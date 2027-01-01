@@ -8,6 +8,18 @@ A native, portable Windows 10/11 system utility built with **Tauri v2**, **Rust*
 
 Vespera contains **no snake-oil tweaks**, **no unofficial driver mirrors**, and **never disables** Windows Defender, Security Center, Windows Update servicing, Windows Audio, or core networking.
 
+## Download (Windows 10 / 11)
+
+[![Download vespera.exe (Latest)](https://img.shields.io/badge/Download-vespera.exe_%28Latest%29-7FA68F?style=for-the-badge)](https://github.com/darsh77952-design/vespera/releases/latest/download/vespera.exe)
+
+**[Download vespera.exe (Latest Portable Release)](https://github.com/darsh77952-design/vespera/releases/latest/download/vespera.exe)**
+
+1. Click the download button above to save `vespera.exe` (~10 MB, portable, no installer).
+2. Double-click `vespera.exe` and approve the Windows Administrator prompt.
+3. If Windows SmartScreen says *"Windows protected your PC"*, click **More info → Run anyway** (normal for unsigned open-source apps — verify build provenance or SHA-256 below).
+
+[All Releases & Changelog](https://github.com/darsh77952-design/vespera/releases/latest) · [Verify Download](#verification--security) · [SECURITY.md](SECURITY.md)
+
 ## Why Vespera?
 
 * **No-regression diffs:** Reads live values first and skips tweaks that are already tuned or stricter (e.g., never reverts a `Disabled` service to `Manual`, never raises `MenuShowDelay` / `SystemResponsiveness`, never shrinks `SvcHostSplitThresholdInKB` below detected RAM, and clears only bit `4` on `StickyKeys\Flags`).
@@ -45,12 +57,12 @@ Vespera contains **no snake-oil tweaks**, **no unofficial driver mirrors**, and 
 * **Portable Profiles (`Settings`):** Schema-v1 `.json` export/import that strips machine-specific hardware IDs and NIC GUIDs and re-evaluates imported tweaks against the destination PC.
 * **Click-Only Update Check (`About`):** Manual button that checks GitHub Releases over native WinHTTP with zero background network calls.
 
-## Portable Download & Verification
+## Verification & Security
 
-Download **`vespera.exe`** from the [Releases](https://github.com/darsh77952-design/vespera/releases/latest) page. No installer is required; all snapshots, verification state, and logs are stored locally under `%APPDATA%\Vespera\`.
+All snapshots, verification state, and logs are stored locally under `%APPDATA%\Vespera\`.
 
-* **SmartScreen Note:** Because `vespera.exe` is unsigned and requests administrator elevation (`requireAdministrator`), Microsoft Defender SmartScreen may display *"Windows protected your PC"* on first launch. Verify the checksum below, then choose **More info → Run anyway**.
 * **WebView2 Requirement:** Requires the Microsoft Edge **WebView2 Runtime** (built into Windows 11 and modern Windows 10 installations).
+* **SmartScreen Note:** Because `vespera.exe` is unsigned and requests administrator elevation (`requireAdministrator`), Microsoft Defender SmartScreen may display *"Windows protected your PC"* on first launch. Verify the attestation or checksum below, then choose **More info → Run anyway**.
 * **Verify Build Provenance Attestation (GitHub CLI, recommended):**
 
 ```powershell

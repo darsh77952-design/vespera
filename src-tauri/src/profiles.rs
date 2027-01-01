@@ -3,7 +3,7 @@ use std::collections::HashSet;
 use chrono::Utc;
 use serde::{Deserialize, Serialize};
 
-use crate::catalog::{evaluate_catalog, load_catalog, ProfileContext, QuestionnaireAnswers};
+use crate::catalog::{evaluate_catalog, load_catalog_ref, ProfileContext, QuestionnaireAnswers};
 
 pub const PROFILE_SCHEMA_VERSION: u32 = 1;
 
@@ -70,8 +70,8 @@ pub fn validate_and_import_profile(
 
     parsed.gpu_tgp_watts = parsed.gpu_tgp_watts.filter(|w| *w >= 15 && *w <= 600);
 
-    let catalog = load_catalog()?;
-    let known_ids: HashSet<String> = catalog.into_iter().map(|t| t.id).collect();
+    let catalog = load_catalog_ref()?;
+    let known_ids: HashSet<&str> = catalog.iter().map(|t| t.id.as_str()).collect();
     let evaluated = evaluate_catalog(ctx, &parsed.answers)?;
 
     let mut seen = HashSet::new();
@@ -83,7 +83,7 @@ pub fn validate_and_import_profile(
         if !seen.insert(id.clone()) {
             continue;
         }
-        if !known_ids.contains(id) {
+        if !known_ids.contains(id.as_str()) {
             dropped_unknown.push(id.clone());
             continue;
         }
