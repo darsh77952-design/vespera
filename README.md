@@ -10,6 +10,14 @@ Vespera contains **no snake-oil tweaks**, **no unofficial driver mirrors**, and 
 
 ## Download (Windows 10 / 11)
 
+**Option 1 — WinGet (recommended):**
+
+```powershell
+winget install darsh77952-design.Vespera
+```
+
+**Option 2 — Portable `.exe` (no installer):**
+
 [![Download vespera.exe (Latest)](https://img.shields.io/badge/Download-vespera.exe_%28Latest%29-7FA68F?style=for-the-badge)](https://github.com/darsh77952-design/vespera/releases/latest/download/vespera.exe)
 
 **[Download vespera.exe (Latest Portable Release)](https://github.com/darsh77952-design/vespera/releases/latest/download/vespera.exe)**
